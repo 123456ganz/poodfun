@@ -8,22 +8,19 @@ import {
   Coins,
   Copy,
   Flame,
-  Globe,
   LayoutGrid,
   List,
-  Lock,
   Plus,
   RefreshCw,
   Search,
-  Send,
   Shield,
   Sparkles,
-  Twitter,
   Zap,
 } from 'lucide-react';
 import { formatEther } from 'viem';
 import {
   QUOTE_TOKENS,
+  buildInstantTickerEvents,
   fetchLiveTickerEvents,
   fmtCompact,
   fmtTokenWei,
@@ -34,9 +31,10 @@ import {
 } from '@/lib/chain';
 import { TokenAvatar } from './TokenAvatar';
 import { QuoteLogo } from './QuoteLogo';
+import { TelegramBrandIcon, WebsiteIcon, XBrandIcon } from './SocialIcons';
 
-type TabFilter = 'TRENDING' | 'LIVE' | 'CURVE' | 'STOCKS' | 'ALL';
-type SortMode = 'TRENDING' | 'MCAP' | 'ALMOST_V2' | 'NEWEST' | 'NOTES';
+type TabFilter = 'TRENDING' | 'STOCKS' | 'CRYPTO' | 'ALL';
+type SortMode = 'TRENDING' | 'MCAP' | 'SWAPS' | 'NOTES' | 'NEWEST';
 type LayoutMode = 'cards' | 'list';
 
 function getLaunchMcapUsd(l: LaunchSnapshot): number {
@@ -130,14 +128,13 @@ export function ExploreView({
   loading,
   onSelectLaunch,
   onNavigate,
-  onOpenFaucet,
   onRefresh,
 }: {
   launches: LaunchSnapshot[];
   loading: boolean;
   onSelectLaunch: (launcher: string) => void;
-  onNavigate: (tab: 'terminal' | 'vault' | 'create' | 'spec') => void;
-  onOpenFaucet: () => void;
+  onNavigate: (tab: 'terminal' | 'revenue' | 'rewards' | 'create' | 'docs') => void;
+  onOpenFaucet?: () => void;
   onRefresh: () => void;
 }) {
   const [tabFilter, setTabFilter] = useState<TabFilter>('TRENDING');
@@ -146,7 +143,9 @@ export function ExploreView({
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('cards');
   const [query, setQuery] = useState('');
   const [copiedAddr, setCopiedAddr] = useState<string | null>(null);
-  const [ticker, setTicker] = useState<LiveTickerItem[]>([]);
+  const [ticker, setTicker] = useState<LiveTickerItem[]>(() =>
+    launches.length > 0 ? buildInstantTickerEvents(launches) : []
+  );
   const [nowSec, setNowSec] = useState<number | null>(null);
 
   useEffect(() => {
@@ -155,12 +154,39 @@ export function ExploreView({
     return () => clearInterval(timer);
   }, []);
 
+  // Hydrate last-known ticker from sessionStorage instantly on refresh (0ms lag, zero layout jump)
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem('poodfun_ticker_cache_v3');
+      if (raw) {
+        const parsed = JSON.parse(raw) as LiveTickerItem[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setTicker(parsed);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   useEffect(() => {
     if (launches.length === 0) return;
     let cancelled = false;
+    // Step 1: Immediate 0ms render from loaded LaunchSnapshots if ticker isn't populated yet
+    const instant = buildInstantTickerEvents(launches);
+    setTicker((prev) => (prev.length === 0 ? instant : prev));
+
+    // Step 2: Enrich seamlessly in background with live V2 Buy/Sell swaps (fast 2-chunk parallel scan)
     fetchLiveTickerEvents(launches)
       .then((items) => {
-        if (!cancelled) setTicker(items);
+        if (!cancelled && items.length > 0) {
+          setTicker(items);
+          try {
+            sessionStorage.setItem('poodfun_ticker_cache_v3', JSON.stringify(items));
+          } catch {
+            // ignore quota errors
+          }
+        }
       })
       .catch(() => {});
     return () => {
@@ -171,9 +197,8 @@ export function ExploreView({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = launches.filter((l) => {
-      if (tabFilter === 'LIVE' && !l.launched) return false;
-      if (tabFilter === 'CURVE' && l.launched) return false;
       if (tabFilter === 'STOCKS' && l.quoteInfo.category !== 'STOCK_RWA') return false;
+      if (tabFilter === 'CRYPTO' && l.quoteInfo.category === 'STOCK_RWA') return false;
       if (quoteSymbolFilter !== 'ALL' && l.quoteInfo.symbol !== quoteSymbolFilter) return false;
       if (q) {
         const hay = `${l.name} ${l.symbol} ${l.quoteInfo.symbol} ${l.tagline} ${l.launcher} ${l.token}`.toLowerCase();
@@ -184,13 +209,8 @@ export function ExploreView({
 
     if (sortMode === 'NEWEST') return list;
     if (sortMode === 'MCAP') return [...list].sort((a, b) => getLaunchMcapUsd(b) - getLaunchMcapUsd(a));
+    if (sortMode === 'SWAPS') return [...list].sort((a, b) => b.tradeCount - a.tradeCount || getLaunchMcapUsd(b) - getLaunchMcapUsd(a));
     if (sortMode === 'NOTES') return [...list].sort((a, b) => b.noteCount - a.noteCount || b.tradeCount - a.tradeCount);
-    if (sortMode === 'ALMOST_V2') {
-      return [...list].sort((a, b) => {
-        if (a.launched !== b.launched) return a.launched ? 1 : -1;
-        return getFillPct(b) - getFillPct(a);
-      });
-    }
     return [...list].sort((a, b) => {
       const scoreA = (a.launched ? 1_000_000 : 0) + getLaunchMcapUsd(a) + a.tradeCount * 25_000 + a.noteCount * 5_000;
       const scoreB = (b.launched ? 1_000_000 : 0) + getLaunchMcapUsd(b) + b.tradeCount * 25_000 + b.noteCount * 5_000;
@@ -217,11 +237,11 @@ export function ExploreView({
 
   return (
     <div className="space-y-4">
-      {/* 1. Slim Live On-Chain Activity Tape */}
-      {ticker.length > 0 && (
-        <div className="relative overflow-hidden rounded-xl border border-[#252a3b] bg-[#10131d] py-1.5">
-          <div className="pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-[#10131d] to-transparent z-10" />
-          <div className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-[#10131d] to-transparent z-10" />
+      {/* 1. Slim Live On-Chain Activity Tape (fixed height, 0ms cached hydrate, zero layout jump) */}
+      <div className="relative overflow-hidden rounded-xl border border-[#252a3b] bg-[#10131d] h-[40px] flex items-center">
+        <div className="pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-[#10131d] to-transparent z-10" />
+        <div className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-[#10131d] to-transparent z-10" />
+        {ticker.length > 0 ? (
           <div className="poodfun-ticker-track gap-2 px-3">
             {[...ticker, ...ticker].map((ev, idx) => (
               <button
@@ -256,107 +276,115 @@ export function ExploreView({
               </button>
             ))}
           </div>
-        </div>
-      )}
+        ) : (
+          <div className="flex items-center gap-2 px-3 overflow-hidden w-full">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <div
+                key={i}
+                className="h-[26px] w-48 rounded-lg bg-[#161a27] border border-[#252a3b]/70 animate-pulse shrink-0"
+              />
+            ))}
+          </div>
+        )}
+      </div>
 
       {/* 2. Warm Storybook-Cartoon × Pro HUD Discover Overview Banner */}
-      <section className="poodfun-overview-banner rounded-[20px] px-5 sm:px-7 py-5 sm:py-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5 relative overflow-hidden">
-        <div className="flex items-start gap-4 max-w-2xl relative z-10">
-          <img
-            src="/poodfun-logo-192.png"
-            alt="Poodfun Pufferfish Mascot"
-            className="hidden sm:block h-24 w-24 shrink-0 object-contain drop-shadow-[0_8px_22px_rgba(92,200,245,0.28)]"
-          />
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-3xl sm:text-[38px] font-semibold tracking-[-0.045em] text-[#f7f9ff] leading-none">
-                Discover
-              </h1>
-              <span className="inline-flex items-center gap-1 rounded-full bg-[#52e3be]/14 border border-[#52e3be]/30 px-2.5 py-0.5 text-[11px] font-medium text-[#9af4d8]">
-                <Shield className="h-3 w-3" />
-                Flap Pool Launch · Shielded LP
-              </span>
+      <section className="poodfun-overview-banner rounded-[20px] px-4 sm:px-6 py-4 sm:py-5 space-y-4 relative overflow-hidden">
+        {/* Top Row: Clean Pufferfish Mascot + Title/Tagline (Left) & Spacious HUD Telemetry (Right) */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 sm:gap-6 relative z-10">
+          <div className="flex items-center gap-4 sm:gap-5 min-w-0">
+            <img
+              src="/poodfun-logo-192.png"
+              alt="Poodfun Pufferfish Mascot"
+              className="h-[74px] w-[74px] sm:h-[92px] sm:w-[92px] shrink-0 object-contain drop-shadow-[0_10px_24px_rgba(92,200,245,0.34)] select-none"
+            />
+            <div className="min-w-0 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="text-[28px] sm:text-[34px] font-semibold tracking-[-0.04em] text-[#f7f9ff] leading-none">
+                  Discover
+                </h1>
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#52e3be]/14 border border-[#52e3be]/30 px-2.5 py-0.5 text-[11px] font-medium text-[#9af4d8] whitespace-nowrap">
+                  <Shield className="h-3 w-3 shrink-0" />
+                  Flap Pool Launch · Groth16 ZK
+                </span>
+              </div>
+              <p className="text-[12.5px] sm:text-[13.5px] text-[#bcc6dc] leading-relaxed max-w-xl">
+                Instant <span className="text-[#f7f9ff] font-medium">80% burned-LP V2</span> launches with{' '}
+                <span className="text-[#9af4d8] font-medium">Groth16 ZK shielded buys</span>,{' '}
+                <span className="text-[#f7f9ff] font-medium">2.0% fee</span>, and{' '}
+                <span className="text-[#f7f9ff] font-medium">&le;2%/24h</span> anti-dump guard.
+              </p>
             </div>
-            <p className="text-[13px] text-[#bcc6dc] leading-relaxed">
-              1-click instant launches with <span className="text-[#f7f9ff] font-medium">80% public V2 float (LP burned)</span>,
-              zero-friction <span className="text-[#9af4d8] font-medium">Shielded Stealth Buy</span>, and official BNB,
-              stablecoin &amp; Ondo Stock pairs guarded at &le;2.00%/24h.
-            </p>
+          </div>
 
-            {/* Supported Multi-Pair Real Official Logos Row */}
-            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-              {QUOTE_TOKENS.map((q) => {
-                const active = quoteSymbolFilter === q.symbol;
-                return (
-                  <button
-                    key={q.symbol}
-                    type="button"
-                    onClick={() => setQuoteSymbolFilter(active ? 'ALL' : q.symbol)}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                      active
-                        ? 'border-[#52e3be]/60 bg-[#52e3be]/16 text-[#f7f9ff]'
-                        : 'border-[#27324a] bg-[#0b101b]/80 text-[#bcc6dc] hover:border-[#3d4e70] hover:text-[#f7f9ff]'
-                    }`}
-                  >
-                    <QuoteLogo symbol={q.symbol} size={16} />
-                    <span>{q.symbol}</span>
-                    {q.category === 'STOCK_RWA' && (
-                      <span className="text-[9px] font-mono-num text-[#5cc8f5] uppercase">Stock</span>
-                    )}
-                  </button>
-                );
-              })}
+          {/* Right: Clean Spacious HUD Telemetry Capsule (zero duplicate navbar buttons) */}
+          <div className="shrink-0">
+            <div className="grid grid-cols-4 sm:flex sm:items-center sm:divide-x sm:divide-[#27324a]/80 rounded-2xl bg-[#0b101b]/65 border border-[#27324a]/80 px-3.5 py-2.5 sm:px-5 sm:py-3 gap-2 sm:gap-0">
+              <div className="sm:pr-5 whitespace-nowrap">
+                <p className="text-[11px] text-[#8391ae] leading-tight">Markets</p>
+                <p className="text-[17px] sm:text-[20px] font-semibold tabular-nums tracking-[-0.03em] text-[#f7f9ff] leading-tight mt-0.5">
+                  {launches.length}
+                </p>
+              </div>
+              <div className="sm:px-5 whitespace-nowrap">
+                <p className="text-[11px] text-[#8391ae] leading-tight">Liquidity</p>
+                <p className="text-[17px] sm:text-[20px] font-semibold tabular-nums tracking-[-0.03em] text-[#f7f9ff] leading-tight mt-0.5">
+                  ${fmtCompact(totalTvlUsd, 1)}
+                </p>
+              </div>
+              <div className="sm:px-5 whitespace-nowrap">
+                <p className="text-[11px] text-[#8391ae] leading-tight">Live V2</p>
+                <p className="text-[17px] sm:text-[20px] font-semibold tabular-nums tracking-[-0.03em] text-[#48dfa8] leading-tight mt-0.5">
+                  {liveCount}
+                </p>
+              </div>
+              <div className="sm:pl-5 whitespace-nowrap">
+                <p className="text-[11px] text-[#8391ae] leading-tight">Ghost Notes</p>
+                <p className="text-[17px] sm:text-[20px] font-semibold tabular-nums tracking-[-0.03em] text-[#5cc8f5] leading-tight mt-0.5">
+                  {totalNotes}
+                </p>
+              </div>
             </div>
           </div>
         </div>
 
-        {/* Right: Vertical-divider HUD Telemetry + Action Buttons */}
-        <div className="flex flex-col sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end justify-between gap-4 shrink-0">
-          <div className="grid grid-cols-2 sm:flex sm:items-center sm:divide-x sm:divide-[#27324a] gap-3 sm:gap-0">
-            <div className="rounded-xl bg-[#0b101b]/70 border border-[#27324a] px-3 py-2 sm:rounded-none sm:bg-transparent sm:border-0 sm:p-0 sm:pr-5">
-              <p className="text-[11px] text-[#8391ae]">Markets</p>
-              <p className="text-[18px] sm:text-[20px] font-semibold tabular-nums tracking-[-0.03em] text-[#f7f9ff]">
-                {launches.length}
-              </p>
-            </div>
-            <div className="rounded-xl bg-[#0b101b]/70 border border-[#27324a] px-3 py-2 sm:rounded-none sm:bg-transparent sm:border-0 sm:p-0 sm:px-5">
-              <p className="text-[11px] text-[#8391ae]">Liquidity</p>
-              <p className="text-[18px] sm:text-[20px] font-semibold tabular-nums tracking-[-0.03em] text-[#f7f9ff]">
-                ${fmtCompact(totalTvlUsd, 1)}
-              </p>
-            </div>
-            <div className="rounded-xl bg-[#0b101b]/70 border border-[#27324a] px-3 py-2 sm:rounded-none sm:bg-transparent sm:border-0 sm:p-0 sm:px-5">
-              <p className="text-[11px] text-[#8391ae]">Graduated</p>
-              <p className="text-[18px] sm:text-[20px] font-semibold tabular-nums tracking-[-0.03em] text-[#48dfa8]">
-                {liveCount}
-              </p>
-            </div>
-            <div className="rounded-xl bg-[#0b101b]/70 border border-[#27324a] px-3 py-2 sm:rounded-none sm:bg-transparent sm:border-0 sm:p-0 sm:pl-5">
-              <p className="text-[11px] text-[#8391ae]">Ghost Notes</p>
-              <p className="text-[18px] sm:text-[20px] font-semibold tabular-nums tracking-[-0.03em] text-[#5cc8f5]">
-                {totalNotes}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={onOpenFaucet}
-              className="inline-flex items-center gap-1.5 h-9 rounded-full border border-[#2f364c] bg-white/[0.04] px-3.5 text-xs font-medium text-[#f5f7ff] hover:bg-white/[0.08] transition-colors"
-            >
-              <Coins className="h-3.5 w-3.5 text-[#38bdf8]" />
-              Mint Test Quotes
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('create')}
-              className="poodfun-pearl-btn inline-flex items-center gap-1.5 h-9 rounded-full px-4 text-xs"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Launch a Coin
-            </button>
-          </div>
+        {/* Bottom Row: Full-Width Single-Line Quote Pair Filter Strip */}
+        <div className="relative z-10 flex items-center gap-2 pt-3 border-t border-[#27324a]/65 overflow-x-auto no-scrollbar">
+          <span className="text-[11px] font-medium text-[#8391ae] whitespace-nowrap shrink-0 pr-1">
+            Pairs:
+          </span>
+          <button
+            type="button"
+            onClick={() => setQuoteSymbolFilter('ALL')}
+            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+              quoteSymbolFilter === 'ALL'
+                ? 'border-[#52e3be]/60 bg-[#52e3be]/16 text-[#f7f9ff]'
+                : 'border-[#27324a] bg-[#0b101b]/80 text-[#8391ae] hover:border-[#3d4e70] hover:text-[#f7f9ff]'
+            }`}
+          >
+            All Pairs
+          </button>
+          {QUOTE_TOKENS.map((q) => {
+            const active = quoteSymbolFilter === q.symbol;
+            return (
+              <button
+                key={q.symbol}
+                type="button"
+                onClick={() => setQuoteSymbolFilter(active ? 'ALL' : q.symbol)}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'border-[#52e3be]/60 bg-[#52e3be]/16 text-[#f7f9ff]'
+                    : 'border-[#27324a] bg-[#0b101b]/80 text-[#bcc6dc] hover:border-[#3d4e70] hover:text-[#f7f9ff]'
+                }`}
+              >
+                <QuoteLogo symbol={q.symbol} size={15} />
+                <span>{q.symbol}</span>
+                {q.category === 'STOCK_RWA' && (
+                  <span className="text-[9px] font-mono-num text-[#5cc8f5] uppercase">Stock</span>
+                )}
+              </button>
+            );
+          })}
         </div>
       </section>
 
@@ -367,9 +395,8 @@ export function ExploreView({
             {(
               [
                 ['TRENDING', 'Trending', <Flame key="f" className="h-3.5 w-3.5" />],
-                ['LIVE', 'Graduated V2', <CheckCircle2 key="v" className="h-3.5 w-3.5" />],
-                ['CURVE', 'Shielded Curve', <Lock key="c" className="h-3.5 w-3.5" />],
                 ['STOCKS', 'Stock Pairs', <Sparkles key="s" className="h-3.5 w-3.5" />],
+                ['CRYPTO', 'BNB & Stables', <Coins key="c" className="h-3.5 w-3.5" />],
                 ['ALL', 'All', null],
               ] as [TabFilter, string, React.ReactNode][]
             ).map(([k, lbl, ic]) => {
@@ -455,7 +482,7 @@ export function ExploreView({
             >
               <option value="TRENDING">Sort: Trending</option>
               <option value="MCAP">Sort: Market cap</option>
-              <option value="ALMOST_V2">Sort: Almost graduated</option>
+              <option value="SWAPS">Sort: Most Swaps</option>
               <option value="NOTES">Sort: Most Ghost Notes</option>
               <option value="NEWEST">Sort: Newest</option>
             </select>
@@ -500,13 +527,7 @@ export function ExploreView({
               const spotUsd = getSpotPriceUsd(item);
               const mcapUsd = getLaunchMcapUsd(item);
               const contractAddr = item.launched ? item.token : item.launcher;
-              const recoupPct =
-                item.angelRecoupCap > 0n
-                  ? Math.min(
-                      (Number(formatEther(item.angelPoolAccrued)) / Number(formatEther(item.angelRecoupCap))) * 100,
-                      100
-                    )
-                  : 0;
+              const traderPoolUsd = Number(formatEther(item.traderRevenueAccrued)) * item.quoteInfo.priceUsd;
 
               return (
                 <div
@@ -588,10 +609,10 @@ export function ExploreView({
                           <Shield className="h-2.5 w-2.5" /> ≤2%/24h
                         </span>
                         <span className="inline-flex items-center gap-1 rounded border border-[#252a3b] bg-[#38bdf8]/[0.07] px-1.5 py-0.5 font-mono-num text-[10px] text-[#7dd3fc]">
-                          {item.noteCount} Notes
+                          {item.shieldedBuyNoteCount} Private Buys
                         </span>
                         <span className="inline-flex items-center rounded border border-[#252a3b] bg-white/[0.03] px-1.5 py-0.5 font-mono-num text-[10px] text-[#b9c0d4]">
-                          4% Tax
+                          2% Tax
                         </span>
                         {item.website && (
                           <a
@@ -599,10 +620,10 @@ export function ExploreView({
                             target="_blank"
                             rel="noreferrer"
                             onClick={(e) => e.stopPropagation()}
-                            className="text-[#7e869f] hover:text-[#f5f7ff] ml-0.5"
+                            className="text-[#7e869f] hover:text-[#52e3be] ml-0.5 transition-colors"
                             aria-label="Website"
                           >
-                            <Globe className="h-3 w-3" />
+                            <WebsiteIcon className="h-3 w-3" />
                           </a>
                         )}
                         {item.twitter && (
@@ -611,10 +632,10 @@ export function ExploreView({
                             target="_blank"
                             rel="noreferrer"
                             onClick={(e) => e.stopPropagation()}
-                            className="text-[#7e869f] hover:text-[#f5f7ff]"
-                            aria-label="Twitter"
+                            className="text-[#7e869f] hover:text-[#f5f7ff] transition-colors"
+                            aria-label="X"
                           >
-                            <Twitter className="h-3 w-3" />
+                            <XBrandIcon className="h-3 w-3" />
                           </a>
                         )}
                         {item.telegram && (
@@ -623,10 +644,10 @@ export function ExploreView({
                             target="_blank"
                             rel="noreferrer"
                             onClick={(e) => e.stopPropagation()}
-                            className="text-[#7e869f] hover:text-[#f5f7ff]"
+                            className="text-[#7e869f] hover:text-[#38bdf8] transition-colors"
                             aria-label="Telegram"
                           >
-                            <Send className="h-3 w-3" />
+                            <TelegramBrandIcon className="h-3 w-3" />
                           </a>
                         )}
                       </div>
@@ -646,7 +667,7 @@ export function ExploreView({
                           </span>
                         ) : (
                           <span className="text-[#38bdf8]">
-                            1.5&times; cash payback <span className="text-[#7e869f] font-normal">+ 10% curve bonus</span>
+                            80% burned-LP V2 pool <span className="text-[#7e869f] font-normal">&middot; 2.0% clean fee</span>
                           </span>
                         )}
                       </p>
@@ -675,13 +696,11 @@ export function ExploreView({
                     </div>
                     <div className="text-right">
                       <p className="text-[11.5px] text-[#7e869f]">
-                        {item.launched ? 'Vault Phase' : 'Target LP'}
+                        {item.launched ? 'Trader Pool' : 'Target LP'}
                       </p>
-                      <p className="text-[13.5px] font-semibold tabular-nums text-[#f5f7ff] mt-0.5">
+                      <p className="text-[13.5px] font-semibold tabular-nums text-[#48dfa8] mt-0.5">
                         {item.launched
-                          ? item.isPhase2AutoSunset
-                            ? 'Phase 2'
-                            : `P1 · ${recoupPct.toFixed(1)}%`
+                          ? `$${fmtCompact(traderPoolUsd, 2)}`
                           : `${fmtTokenWei(item.targetRaise, 2)} ${item.quoteInfo.symbol}`}
                       </p>
                     </div>
@@ -746,7 +765,7 @@ export function ExploreView({
                     <th className="py-3 px-3 text-right">Price</th>
                     <th className="py-3 px-3 text-right">Market cap</th>
                     <th className="py-3 px-3 text-right">Liquidity</th>
-                    <th className="py-3 px-3 text-right">Curve / Status</th>
+                    <th className="py-3 px-3 text-right">Status</th>
                     <th className="py-3 pl-3 pr-4 text-right">Action</th>
                   </tr>
                 </thead>

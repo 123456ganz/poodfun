@@ -1,0 +1,16 @@
+{
+  "name": "poodfun-circuits",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Poodfun v3.0.0 Groth16 ZK-SNARK Shielded Claim & Partial-Withdraw Change-Note Circuit",
+  "scripts": {
+    "build": "node scripts/build-circuit.mjs"
+  },
+  "dependencies": {
+    "circom2": "latest",
+    "circomlib": "^2.0.5",
+    "circomlibjs": "^0.1.7",
+    "snarkjs": "^0.7.5"
+  }
+}

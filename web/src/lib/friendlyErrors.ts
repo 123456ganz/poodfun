@@ -115,6 +115,94 @@ export function toUserNotice(err: unknown, fallbackTitle = 'Transaction could no
     };
   }
 
+  if (lower.includes('nullifieralreadyspent')) {
+    return {
+      tone: 'warning',
+      title: 'ZK Note already withdrawn',
+      message: 'This shielded note nullifier has already been spent on-chain. If you withdrew partially, claim from its new encrypted Change Note instead.',
+    };
+  }
+
+  if (lower.includes('invalidrelayerconfig')) {
+    return {
+      tone: 'warning',
+      title: 'Relayer address required for non-zero fee',
+      message: 'To prevent MEV fee theft, open-relayer mode (0x0) only permits 0% fee. Either set Relayer Fee to 0% or bind a specific relayer wallet address.',
+    };
+  }
+
+  if (lower.includes('unauthorizedrelayer')) {
+    return {
+      tone: 'error',
+      title: 'Wrong relayer wallet connected',
+      message: 'This Groth16 proof is cryptographically bound to a specific relayer wallet. Switch to that relayer wallet or regenerate with 0% self-claim.',
+    };
+  }
+
+  if (lower.includes('relayerfeetoohigh')) {
+    return {
+      tone: 'warning',
+      title: 'Relayer fee exceeds 1.0% cap',
+      message: 'Relayer fee cannot exceed 100 bps (1.0%). Choose 0%, 0.5%, or 1.0%.',
+    };
+  }
+
+  if (lower.includes('secrethashalreadyused')) {
+    return {
+      tone: 'warning',
+      title: 'Duplicate ZK commitment detected',
+      message: 'A fresh secret/nullifier pair is required for every deposit. Click Retry to automatically generate fresh randomness.',
+    };
+  }
+
+  if (lower.includes('merkletreefull')) {
+    return {
+      tone: 'error',
+      title: 'ZK Shielded Pool capacity reached',
+      message: 'The Depth-16 Poseidon Merkle Tree reached its 65,536-leaf limit. Full withdrawals (100%) remain available.',
+    };
+  }
+
+  if (lower.includes('invalidzkshares')) {
+    return {
+      tone: 'warning',
+      title: 'ZK reward amount too small',
+      message: 'Increase your ZK buy amount slightly above dust threshold so non-zero ERC-4626 reward shares can be minted cleanly.',
+    };
+  }
+
+  if (lower.includes('insufficientshieldedbalance')) {
+    return {
+      tone: 'error',
+      title: 'Insufficient shielded pool balance',
+      message: 'The requested withdrawal exceeds the shielded balance locked for this token.',
+    };
+  }
+
+  if (lower.includes('zk shielded pool v3')) {
+    return {
+      tone: 'info',
+      title: 'ZK Shielded Pool pending v3.1 testnet deploy',
+      message: 'The upgraded Depth-16 Groth16 ZK Pool contracts are audited and ready to deploy to BSC Testnet.',
+    };
+  }
+
+  if (lower.includes('unknownmerkleroot')) {
+    return {
+      tone: 'warning',
+      title: 'Merkle root out of date',
+      message: 'The Poseidon Merkle tree advanced beyond the 256-root history window. Click Refresh and re-generate your Groth16 proof.',
+    };
+  }
+
+  if (lower.includes('invalidzkproof')) {
+    return {
+      tone: 'error',
+      title: 'Groth16 ZK proof verification failed',
+      message: 'The on-chain verifier rejected the proof (check that you did not alter the recipient wallet, relayer fee, or network).',
+    };
+  }
+
   if (lower.includes('invalidstealthsignature') || lower.includes('signatureexpired')) {
     return {
       tone: 'error',
@@ -218,8 +306,8 @@ export function toUserNotice(err: unknown, fallbackTitle = 'Transaction could no
     return {
       tone: 'warning',
       title: 'Price moved during swap',
-      message: 'The live V2 AMM price shifted beyond your 5% slippage guard before confirmation.',
-      hint: 'Retry with a fresh quote or slightly smaller trade size.',
+      message: 'The live V2 AMM price shifted beyond your configured slippage tolerance before confirmation.',
+      hint: 'Retry with a fresh quote or adjust your slippage tolerance in the trade ticket.',
     };
   }
 

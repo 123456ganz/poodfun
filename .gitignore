@@ -13,3 +13,4 @@ coverage/
 .vinext/
 .cloudflare/
 tsconfig.tsbuildinfo
+circuits/build/

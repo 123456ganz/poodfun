@@ -8,7 +8,6 @@ import {
   KeyRound,
   Loader2,
   RefreshCw,
-  RotateCcw,
   Scissors,
   Shield,
   Sparkles,
@@ -17,7 +16,6 @@ import {
 } from 'lucide-react';
 import { decodeEventLog, isAddress, zeroAddress, type Address, type Hex } from 'viem';
 import {
-  BSCSCAN_BASE,
   CHAIN_ID,
   fmtTokenWei,
   getConnectedWalletClient,
@@ -28,20 +26,18 @@ import {
   waitForConfirmedReceipt,
   type LaunchSnapshot,
 } from '@/lib/chain';
-import { ERC20_FAUCET_ABI, LAUNCHER_ABI, VAULT_ABI } from '@/lib/abis';
+import { LAUNCHER_ABI, VAULT_ABI } from '@/lib/abis';
 import {
   addStoredNotes,
   createFreshStealthWallet,
   createGhostNoteKeypair,
   downloadNotesReceipt,
   isValidStoredGhostNote,
-  loadStealthPositions,
   loadStoredNotes,
   saveStoredNotes,
   signStealthClaimTicket,
   signStealthSplitTicket,
   type StoredGhostNote,
-  type StoredStealthPosition,
 } from '@/lib/poodfunCrypto';
 import { toUserNotice, type UserNotice } from '@/lib/friendlyErrors';
 
@@ -93,45 +89,6 @@ export function GhostVaultView({
   const [splitTarget, setSplitTarget] = useState<{ note: StoredGhostNote; vault: Address } | null>(null);
   const [splitPctA, setSplitPctA] = useState(60);
   const [splitting, setSplitting] = useState(false);
-
-  // Refund state
-  const [refundingId, setRefundingId] = useState<string | null>(null);
-
-  // 1-Click Shielded Stealth Buy positions (unlinked ephemeral token wallets)
-  const [stealthPositions, setStealthPositions] = useState<StoredStealthPosition[]>([]);
-  const [stealthBalances, setStealthBalances] = useState<Record<string, bigint>>({});
-  const [revealedKeyId, setRevealedKeyId] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-
-  useEffect(() => {
-    const list = loadStealthPositions();
-    setStealthPositions(list);
-    if (list.length === 0) return;
-    let cancelled = false;
-    Promise.all(
-      list.map(async (p) => {
-        try {
-          const bal = (await publicClient.readContract({
-            address: p.token,
-            abi: ERC20_FAUCET_ABI,
-            functionName: 'balanceOf',
-            args: [p.stealthAddress],
-          })) as bigint;
-          return [p.id, bal] as const;
-        } catch {
-          return [p.id, 0n] as const;
-        }
-      })
-    ).then((pairs) => {
-      if (cancelled) return;
-      const map: Record<string, bigint> = {};
-      for (const [k, v] of pairs) map[k] = v;
-      setStealthBalances(map);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [launches]);
 
   useEffect(() => {
     setNowSec(Math.floor(Date.now() / 1000));
@@ -193,29 +150,19 @@ export function GhostVaultView({
           }
 
           if (!vault) {
-            try {
-              const refunded = (await publicClient.readContract({
-                address: note.launcher,
-                abi: LAUNCHER_ABI,
-                functionName: 'isNoteRefunded',
-                args: [BigInt(note.noteId)],
-              })) as boolean;
-              next[note.id] = {
-                resolvedVault: null,
-                resolvedDeadline: deadline,
-                claimableQuote: 0n,
-                rawVestedTokens: 0n,
-                liquidityGuardedTokens: 0n,
-                unlockedProgressBps: 0n,
-                claimedQuote: 0n,
-                claimedTokens: 0n,
-                nonce: 0n,
-                retired: false,
-                refunded,
-              };
-            } catch {
-              // ignore
-            }
+            next[note.id] = {
+              resolvedVault: null,
+              resolvedDeadline: deadline,
+              claimableQuote: 0n,
+              rawVestedTokens: 0n,
+              liquidityGuardedTokens: 0n,
+              unlockedProgressBps: 0n,
+              claimedQuote: 0n,
+              claimedTokens: 0n,
+              nonce: 0n,
+              retired: false,
+              refunded: false,
+            };
             return;
           }
           try {
@@ -517,149 +464,18 @@ export function GhostVaultView({
     }
   }
 
-  async function handleRefundExpired(note: StoredGhostNote) {
-    setRefundingId(note.id);
-    try {
-      const { walletClient, account } = await getConnectedWalletClient();
-      onAccountSynced(account);
-      const hash = await safeWriteContract({
-        walletClient,
-        account,
-        address: note.launcher,
-        abi: LAUNCHER_ABI,
-        functionName: 'refundNote',
-        args: [BigInt(note.noteId)],
-      });
-      await waitForConfirmedReceipt(hash);
-
-      const byId = new Map<string, StoredGhostNote>();
-      for (const n of loadStoredNotes()) byId.set(n.id, n);
-      for (const n of notes) byId.set(n.id, n);
-      const updated = Array.from(byId.values()).map((n) => (n.id === note.id ? { ...n, refunded: true } : n));
-      saveStoredNotes(updated);
-      onNotesUpdated(updated);
-      onNotify({
-        tone: 'success',
-        title: `Refunded Ghost Note #${note.noteId}`,
-        message: `100% of your ${fmtTokenWei(BigInt(note.quoteAmountWei), 4)} ${note.quoteSymbol} principal was returned to your depositor wallet.`,
-      });
-      await onRefreshLaunches();
-      await refreshLivePreviews(updated);
-    } catch (err) {
-      onNotify(toUserNotice(err, 'Expired note refund failed'));
-    } finally {
-      setRefundingId(null);
-    }
-  }
-
   return (
     <div className="space-y-6">
-      {/* 1-Click Shielded Stealth Buy Positions (Zero Registration Private Holdings) */}
-      {stealthPositions.length > 0 && (
-        <div className="poodfun-card rounded-[20px] p-5 space-y-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-semibold text-[#f7f9ff] inline-flex items-center gap-1.5">
-                <Shield className="h-4 w-4 text-[#52e3be]" />
-                Shielded Stealth Token Positions ({stealthPositions.length})
-              </h3>
-              <p className="text-[11px] text-[#8391ae] mt-0.5">
-                Tokens purchased via 1-Click Shielded Buy sit in fresh unlinked stealth addresses — invisible on your main wallet.
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {stealthPositions.map((p) => {
-              const liveBal = stealthBalances[p.id] ?? 0n;
-              const isRevealed = revealedKeyId === p.id;
-              return (
-                <div
-                  key={p.id}
-                  className="rounded-xl border border-[#27324a] bg-[#0b101b] p-3.5 space-y-2.5 text-xs"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-[#f7f9ff]">${p.tokenSymbol}</span>
-                      <span className="text-[11px] text-[#8391ae]">{p.tokenName}</span>
-                    </div>
-                    <span className="font-mono-num font-bold text-[#48dfa8]">
-                      {fmtTokenWei(liveBal, 2)} {p.tokenSymbol}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono-num text-[#bcc6dc]">
-                    <span className="truncate">Stealth: {shortAddr(p.stealthAddress, 10, 8)}</span>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard?.writeText(p.stealthAddress).catch(() => {});
-                          setCopiedId(`${p.id}-addr`);
-                          setTimeout(() => setCopiedId(null), 1500);
-                        }}
-                        className="rounded-md border border-[#27324a] bg-[#121827] px-2 py-0.5 text-[10px] hover:border-[#3d4e70]"
-                      >
-                        {copiedId === `${p.id}-addr` ? 'Copied' : 'Copy Addr'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRevealedKeyId(isRevealed ? null : p.id)}
-                        className="rounded-md border border-[#5cc8f5]/35 bg-[#5cc8f5]/10 px-2 py-0.5 text-[10px] text-[#5cc8f5]"
-                      >
-                        {isRevealed ? 'Hide Key' : 'Export Key'}
-                      </button>
-                      <a
-                        href={`${BSCSCAN_BASE}/address/${p.stealthAddress}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-[#8391ae] hover:text-[#f7f9ff]"
-                      >
-                        BscScan
-                      </a>
-                    </div>
-                  </div>
-
-                  {isRevealed && (
-                    <div className="rounded-lg border border-[#fbbf24]/30 bg-[#fbbf24]/10 p-2 space-y-1.5">
-                      <p className="text-[10px] text-[#ffefc2]">
-                        Import this private key into MetaMask/Rabby to control or transfer your stealth ${p.tokenSymbol}:
-                      </p>
-                      <div className="flex items-center gap-2">
-                        <code className="text-[10px] font-mono-num text-[#f7f9ff] break-all flex-1">
-                          {p.stealthPrivateKey}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            navigator.clipboard?.writeText(p.stealthPrivateKey).catch(() => {});
-                            setCopiedId(`${p.id}-pk`);
-                            setTimeout(() => setCopiedId(null), 1500);
-                          }}
-                          className="rounded bg-[#fbbf24] text-[#1c1404] px-2 py-1 text-[10px] font-semibold shrink-0"
-                        >
-                          {copiedId === `${p.id}-pk` ? 'Copied!' : 'Copy PK'}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
       <div className="poodfun-card rounded-3xl p-6 flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-400/10 border border-emerald-400/25 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300 mb-2">
             <KeyRound className="h-3 w-3" />
             Client-Side EIP-712 Key Custody · Zero Server Storage
           </div>
-          <h2 className="text-xl font-bold text-white">Ghost Bearer Note Vault</h2>
+          <h2 className="text-xl font-bold text-white">Creator Private Ghost Notes</h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Claim LP quote payback &amp; fair per-note liquidity-guarded tokens to ANY fresh wallet via EIP-712 Stealth
-            Tickets, split notes privately on-chain, or refund expired launches.
+            Privately claim your 50% Creator trading fee share &amp; guarded 50M Creator vesting tokens to ANY fresh
+            wallet via EIP-712 Stealth Tickets, or split notes privately on-chain.
           </p>
         </div>
 
@@ -695,10 +511,10 @@ export function GhostVaultView({
       {notes.length === 0 ? (
         <div className="poodfun-card rounded-3xl p-12 text-center space-y-3">
           <Shield className="h-9 w-9 text-emerald-400/70 mx-auto" />
-          <h3 className="text-base font-semibold text-white">No Ghost Bearer Notes in this browser yet</h3>
+          <h3 className="text-base font-semibold text-white">No Creator Ghost Notes in this browser yet</h3>
           <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
-            Deposit Shielded LP into any open launch in the Terminal to mint fixed-denomination EIP-712 Ghost Bearer
-            Notes, or import an existing JSON receipt above.
+            Launch a coin from + Create to automatically receive your Creator Private Ghost Notes (50% trading fee share
+            + 50M guarded vesting), or import an existing JSON receipt above.
           </p>
         </div>
       ) : (
@@ -816,20 +632,6 @@ export function GhostVaultView({
                         <Scissors className="h-3.5 w-3.5" /> Split Note
                       </button>
                     </>
-                  ) : isExpired && !refunded ? (
-                    <button
-                      type="button"
-                      disabled={refundingId === note.id}
-                      onClick={() => handleRefundExpired(note)}
-                      className="flex-1 rounded-xl border border-amber-400/35 bg-amber-400/15 py-2.5 text-xs font-semibold text-amber-100 hover:bg-amber-400/25 inline-flex items-center justify-center gap-1.5 transition"
-                    >
-                      {refundingId === note.id ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <RotateCcw className="h-3.5 w-3.5" />
-                      )}
-                      {refundingId === note.id ? 'Refunding…' : 'Refund Expired LP Note'}
-                    </button>
                   ) : (
                     <button
                       type="button"
@@ -987,8 +789,8 @@ export function GhostVaultView({
                 ))}
               </div>
               <p className="text-[10px] text-slate-400">
-                Your currently connected wallet submits the tx (acting as relayer if different from recipient; fee paid
-                from quote in Phase 1 or tokens in Phase 2).
+                Your connected wallet submits the tx (acting as relayer if different from recipient; fee is taken from
+                claimed quote revenue or vested tokens, capped strictly at &le;1%).
               </p>
             </div>
 

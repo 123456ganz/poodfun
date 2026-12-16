@@ -1,6 +1,15 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { ethers } = require('hardhat');
+const snarkjs = require('snarkjs');
+const { buildPoseidon } = require('circomlibjs');
+
+const SNARK_FIELD = 21888242871839275222246405745257275088548364400416034343698204186575808495617n;
+const ZERO_VALUE = BigInt(ethers.keccak256(ethers.toUtf8Bytes('poodfun.zk.shielded.v3.zero'))) % SNARK_FIELD;
+const TREE_DEPTH = 16;
+const WASM_PATH = path.resolve(__dirname, '../../web/public/zk/shielded_claim.wasm');
+const ZKEY_PATH = path.resolve(__dirname, '../../web/public/zk/shielded_claim_final.zkey');
 
 const OFFICIAL_FLAP = {
   portal: '0x000042108465206185A077Edc3F3fd2b49060000',
@@ -13,6 +22,108 @@ const OFFICIAL_FLAP = {
 };
 
 const coder = ethers.AbiCoder.defaultAbiCoder();
+let poseidon;
+let F;
+
+function pHash(a, b) {
+  return BigInt(F.toString(poseidon([BigInt(a), BigInt(b)])));
+}
+
+function randomField() {
+  let v = 0n;
+  while (v === 0n) {
+    v = BigInt('0x' + crypto.randomBytes(31).toString('hex')) % SNARK_FIELD;
+  }
+  return v;
+}
+
+function computeDomain(chainId, zkPoolAddr, assetOrVault, kind) {
+  return (
+    BigInt(
+      ethers.keccak256(
+        coder.encode(['uint256', 'address', 'address', 'uint256'], [BigInt(chainId), zkPoolAddr, assetOrVault, BigInt(kind)])
+      )
+    ) % SNARK_FIELD
+  );
+}
+
+async function fetchAllLeaves(zkPoolC) {
+  const total = Number(await zkPoolC.leafCount());
+  const leaves = [];
+  for (let start = 0; start < total; start += 500) {
+    const chunk = await zkPoolC.getLeaves(start, Math.min(500, total - start));
+    for (const x of chunk) leaves.push(BigInt(x));
+  }
+  return leaves;
+}
+
+function buildMerkleProof(leaves, leafIndex) {
+  const zeros = [ZERO_VALUE];
+  for (let i = 1; i <= TREE_DEPTH; i++) zeros.push(pHash(zeros[i - 1], zeros[i - 1]));
+  let level = leaves.map((x) => BigInt(x));
+  const pathElements = [];
+  const pathIndices = [];
+  let idx = leafIndex;
+  for (let d = 0; d < TREE_DEPTH; d++) {
+    const isRight = idx % 2 === 1;
+    const siblingIdx = isRight ? idx - 1 : idx + 1;
+    const sibling = siblingIdx < level.length ? level[siblingIdx] : zeros[d];
+    pathElements.push(sibling.toString());
+    pathIndices.push(isRight ? '1' : '0');
+    const nextLevel = [];
+    const len = Math.ceil(level.length / 2);
+    for (let j = 0; j < len; j++) {
+      nextLevel.push(pHash(level[j * 2] ?? zeros[d], level[j * 2 + 1] ?? zeros[d]));
+    }
+    level = nextLevel;
+    idx = Math.floor(idx / 2);
+  }
+  return { root: level.length > 0 ? level[0] : zeros[TREE_DEPTH], pathElements, pathIndices };
+}
+
+async function proveShieldedWithdraw({
+  leaves,
+  leafIndex,
+  secret,
+  nullifier,
+  noteAmount,
+  domain,
+  withdrawAmount,
+  changeSecret,
+  changeNullifier,
+  recipient,
+  relayer,
+  relayerFeeBps,
+}) {
+  const { root, pathElements, pathIndices } = buildMerkleProof(leaves, leafIndex);
+  const changeAmount = BigInt(noteAmount) - BigInt(withdrawAmount);
+  const nullifierHash = pHash(nullifier, domain);
+  let changeCommitment = 0n;
+  if (changeAmount > 0n) {
+    if (BigInt(changeNullifier) === BigInt(nullifier)) throw new Error('changeNullifier == nullifier');
+    changeCommitment = pHash(pHash(pHash(changeSecret, changeNullifier), changeAmount), domain);
+  }
+  const relayerAndFee = (BigInt(relayer) << 16n) | BigInt(relayerFeeBps);
+  const input = {
+    root: root.toString(),
+    nullifierHash: nullifierHash.toString(),
+    domain: domain.toString(),
+    withdrawAmount: BigInt(withdrawAmount).toString(),
+    changeCommitment: changeCommitment.toString(),
+    recipient: BigInt(recipient).toString(),
+    relayerAndFee: relayerAndFee.toString(),
+    secret: BigInt(secret).toString(),
+    nullifier: BigInt(nullifier).toString(),
+    noteAmount: BigInt(noteAmount).toString(),
+    pathElements,
+    pathIndices,
+    changeSecret: BigInt(changeSecret).toString(),
+    changeNullifier: BigInt(changeNullifier).toString(),
+  };
+  const { proof, publicSignals } = await snarkjs.groth16.fullProve(input, WASM_PATH, ZKEY_PATH);
+  const parsed = JSON.parse('[' + (await snarkjs.groth16.exportSolidityCallData(proof, publicSignals)) + ']');
+  return { pA: parsed[0], pB: parsed[1], pC: parsed[2], root, nullifierHash, changeCommitment };
+}
 
 function encodeLaunchConfig(cfg) {
   return coder.encode(
@@ -23,17 +134,16 @@ function encodeLaunchConfig(cfg) {
   );
 }
 
-// Random fresh Ghost Notes for testnet demo seeding (no hardcoded public keys committed to git!)
 function makeRandomGhostNote() {
   const wallet = ethers.Wallet.createRandom();
   const salt = ethers.hexlify(ethers.randomBytes(32));
   const commitment = ethers.keccak256(coder.encode(['address', 'bytes32'], [wallet.address, salt]));
-  return { address: wallet.address, salt, commitment };
+  return { wallet, address: wallet.address, salt, commitment };
 }
 
 function makeLaunchSalt(label) {
   return ethers.keccak256(
-    ethers.concat([ethers.toUtf8Bytes(`poodfun:${label}:${Date.now()}:`), ethers.randomBytes(16)])
+    ethers.concat([ethers.toUtf8Bytes(`poodfun-v31zk:${label}:${Date.now()}:`), ethers.randomBytes(16)])
   );
 }
 
@@ -41,25 +151,19 @@ async function waitTx(txPromise, label) {
   const tx = await txPromise;
   console.log(`  -> ${label}: ${tx.hash}`);
   const rcpt = await tx.wait(2);
-  if (!rcpt || rcpt.status !== 1) {
-    throw new Error(`TX_REVERTED during "${label}" (${tx.hash})`);
-  }
+  if (!rcpt || rcpt.status !== 1) throw new Error(`TX_REVERTED during "${label}" (${tx.hash})`);
   console.log(`     confirmed block ${rcpt.blockNumber} (gasUsed=${rcpt.gasUsed.toString()})`);
   return rcpt;
 }
 
-function extractLauncherFromReceipt(portal, rcpt) {
+function extractEvent(contract, rcpt, eventName) {
   for (const log of rcpt.logs) {
     try {
-      const parsed = portal.interface.parseLog(log);
-      if (parsed && parsed.name === 'FlapNewLauncherCreated') {
-        return parsed.args.launcher;
-      }
-    } catch {
-      // ignore non-matching logs
-    }
+      const parsed = contract.interface.parseLog(log);
+      if (parsed && parsed.name === eventName) return parsed;
+    } catch {}
   }
-  throw new Error('FlapNewLauncherCreated event not found in receipt');
+  throw new Error(`${eventName} event not found in receipt`);
 }
 
 function saveManifest(deployment) {
@@ -74,46 +178,73 @@ function saveManifest(deployment) {
 }
 
 async function main() {
+  poseidon = await buildPoseidon();
+  F = poseidon.F;
+
   const [deployer] = await ethers.getSigners();
   const net = await ethers.provider.getNetwork();
-  const bal = await ethers.provider.getBalance(deployer.address);
-  const feeData = await ethers.provider.getFeeData();
-  const rawGasPrice = feeData.gasPrice || ethers.parseUnits('0.1', 'gwei');
-  // Pin legacy gasPrice explicitly on every tx so actual BSC Testnet cost matches gasPrice (not 10x EIP-1559 maxFeePerGas!)
-  const gasPrice = rawGasPrice;
-  const estNeeded = gasPrice * 30_000_000n + ethers.parseEther('0.004');
-
-  console.log(`\n=== Poodfun v1.3 Instant Shielded Launch BSC Testnet Deployment ===`);
-  console.log(`Network:   chainId=${net.chainId}`);
-  console.log(`Deployer:  ${deployer.address}`);
-  console.log(`Balance:   ${ethers.formatEther(bal)} tBNB`);
-  console.log(`GasPrice:  ${ethers.formatUnits(gasPrice, 'gwei')} Gwei (pinned legacy type-0)`);
-  console.log(`EstNeeded: ${ethers.formatEther(estNeeded)} tBNB`);
-
-  if (Number(net.chainId) !== 97) {
-    throw new Error(`Refusing to deploy: expected BSC Testnet (97), got ${net.chainId}`);
-  }
-  if (bal < estNeeded) {
-    throw new Error(
-      `INSUFFICIENT_TBNB: Need ~${ethers.formatEther(estNeeded)} tBNB (have ${ethers.formatEther(bal)} tBNB)`
-    );
-  }
-
-  let nextNonce = await ethers.provider.getTransactionCount(deployer.address, 'pending');
-  const txOpts = (extra = {}) => ({ nonce: nextNonce++, gasPrice, ...extra });
-  const takeNonce = () => nextNonce++;
+  if (Number(net.chainId) !== 97) throw new Error(`Expected BSC Testnet (97), got ${net.chainId}`);
 
   const prevManifestPath = path.resolve(__dirname, '../deployments/bscTestnet.json');
   const prevManifest = fs.existsSync(prevManifestPath) ? JSON.parse(fs.readFileSync(prevManifestPath, 'utf8')) : null;
+
+  const feeData = await ethers.provider.getFeeData();
+  const gasPrice = feeData.gasPrice || ethers.parseUnits('0.1', 'gwei');
+  let nextNonce = await ethers.provider.getTransactionCount(deployer.address, 'pending');
+  const takeNonce = () => nextNonce++;
+
+  // Audit HIGH-3: Safe pre-flight staticCall before reclaiming fees, resync nonce on catch
+  const oldPortalAddr = prevManifest?.interactiveTestnet?.PoodfunTestnetPortal;
+  if (oldPortalAddr) {
+    const oldBal = await ethers.provider.getBalance(oldPortalAddr);
+    if (oldBal > ethers.parseEther('0.00005')) {
+      try {
+        const oldPortal = await ethers.getContractAt('PoodfunTestnetPortal', oldPortalAddr);
+        await oldPortal.withdrawFees.staticCall(deployer.address);
+        await waitTx(
+          oldPortal.withdrawFees(deployer.address, { nonce: takeNonce(), gasPrice }),
+          `Reclaim ${ethers.formatEther(oldBal)} tBNB from previous portal`
+        );
+      } catch {
+        nextNonce = await ethers.provider.getTransactionCount(deployer.address, 'pending');
+      }
+    }
+  }
+
+  const bal = await ethers.provider.getBalance(deployer.address);
+  const minBudget = 55_000_000n * gasPrice + ethers.parseEther('0.0025');
+  console.log(`\n=== Poodfun v3.1.0 (Audit-Hardened Groth16 ZK-SNARK) BSC Testnet Deployment ===`);
+  console.log(`Deployer: ${deployer.address} | Balance: ${ethers.formatEther(bal)} tBNB`);
+  console.log(`GasPrice: ${ethers.formatUnits(gasPrice, 'gwei')} Gwei | Est. Min Budget: ${ethers.formatEther(minBudget)} tBNB`);
+  if (bal < minBudget) {
+    throw new Error(
+      `Insufficient tBNB balance (${ethers.formatEther(bal)} tBNB). Top up at least ${ethers.formatEther(minBudget)} tBNB to ${deployer.address} before deploying v3.1.0.`
+    );
+  }
+
+  // Dedicated independent Relayer wallet for seeded Groth16 ZK withdrawals (so buyer deployer is NEVER tx.from on claims!)
+  const demoRelayer = ethers.Wallet.createRandom().connect(ethers.provider);
+  await waitTx(
+    deployer.sendTransaction({
+      to: demoRelayer.address,
+      value: ethers.parseEther('0.0006'),
+      nonce: takeNonce(),
+      gasPrice,
+    }),
+    `Fund independent ZK Relayer ${demoRelayer.address.slice(0, 10)}... (0.0006 tBNB)`
+  );
+  let relayerNonce = await ethers.provider.getTransactionCount(demoRelayer.address, 'pending');
+  const takeRelayerNonce = () => relayerNonce++;
 
   const creationTxHashes = {};
   const deployment = {
     network: 'bscTestnet',
     chainId: 97,
-    version: 'v1.3.0',
+    version: 'v3.1.0',
     deployedAt: new Date().toISOString(),
     deployer: deployer.address,
     officialFlap: OFFICIAL_FLAP,
+    zkPrivacy: {},
     canonicalFlapFactories: {},
     interactiveTestnet: {},
     quoteTokens: {
@@ -131,51 +262,87 @@ async function main() {
     creationTxHashes,
   };
 
+  // [1/5] Deploy Audit-Hardened Groth16 ZK-SNARK Infrastructure
+  console.log('\n[1/5] Deploying v3.1.0 Groth16 ZK-SNARK Infrastructure (Depth-16, 256-root history)...');
+  const PoseidonT3 = await ethers.getContractFactory('PoodfunPoseidonT3');
+  const Verifier = await ethers.getContractFactory('Groth16ShieldedClaimVerifier');
+  const ZkPool = await ethers.getContractFactory('PoodfunZkShieldedPool');
+
+  const poseidonC = await PoseidonT3.deploy({ nonce: takeNonce(), gasPrice });
+  const rcPoseidon = await poseidonC.deploymentTransaction().wait(2);
+  const poseidonAddr = await poseidonC.getAddress();
+  creationTxHashes[poseidonAddr] = rcPoseidon.hash;
+  console.log(`  PoodfunPoseidonT3:             ${poseidonAddr}`);
+
+  const verifierC = await Verifier.deploy({ nonce: takeNonce(), gasPrice });
+  const rcVerifier = await verifierC.deploymentTransaction().wait(2);
+  const verifierAddr = await verifierC.getAddress();
+  creationTxHashes[verifierAddr] = rcVerifier.hash;
+  console.log(`  Groth16ShieldedClaimVerifier:  ${verifierAddr}`);
+
+  const zkPoolC = await ZkPool.deploy(poseidonAddr, verifierAddr, { nonce: takeNonce(), gasPrice });
+  const rcZkPool = await zkPoolC.deploymentTransaction().wait(2);
+  const zkPoolAddr = await zkPoolC.getAddress();
+  creationTxHashes[zkPoolAddr] = rcZkPool.hash;
+  console.log(`  PoodfunZkShieldedPool (d=16):  ${zkPoolAddr}`);
+
+  deployment.zkPrivacy = {
+    PoodfunPoseidonT3: poseidonAddr,
+    Groth16ShieldedClaimVerifier: verifierAddr,
+    PoodfunZkShieldedPool: zkPoolAddr,
+    treeDepth: TREE_DEPTH,
+    rootHistorySize: 256,
+    circuit: 'shielded_claim.circom',
+  };
+  saveManifest(deployment);
+
   const LauncherFactory = await ethers.getContractFactory('PoodfunGhostLauncherFactory');
   const VaultFactory = await ethers.getContractFactory('PoodfunGhostVaultFactory');
   const Dock = await ethers.getContractFactory('PoodfunTestnetTokenDock');
   const Portal = await ethers.getContractFactory('PoodfunTestnetPortal');
   const QuoteFaucet = await ethers.getContractFactory('PoodfunTestnetQuoteToken');
 
-  // 1. Canonical Flap Factories (explicit deterministic nonces!)
-  console.log('\n[1/4] Deploying Canonical Flap Pool Launch Factories...');
+  // [2/5] Canonical Flap Pool Launch Factories (v3.1.0)
+  console.log('\n[2/5] Deploying Canonical v3.1.0 Flap Pool Launch Factories...');
   const nCanLF = takeNonce();
   const nCanVF = takeNonce();
-  const predCanonicalVaultFactory = ethers.getCreateAddress({ from: deployer.address, nonce: nCanVF });
+  const predCanonicalVF = ethers.getCreateAddress({ from: deployer.address, nonce: nCanVF });
 
-  const canonicalLauncherFactory = await LauncherFactory.deploy(
-    OFFICIAL_FLAP.portal,
-    OFFICIAL_FLAP.guardian,
-    predCanonicalVaultFactory,
-    { nonce: nCanLF, gasPrice }
-  );
-  const rcptCanLF = await canonicalLauncherFactory.deploymentTransaction().wait(2);
-  const canonicalLauncherFactoryAddr = await canonicalLauncherFactory.getAddress();
-  creationTxHashes[canonicalLauncherFactoryAddr] = rcptCanLF.hash;
-  console.log(`  Canonical PoodfunGhostLauncherFactory: ${canonicalLauncherFactoryAddr}`);
+  const canLF = await LauncherFactory.deploy(OFFICIAL_FLAP.portal, OFFICIAL_FLAP.guardian, predCanonicalVF, {
+    nonce: nCanLF,
+    gasPrice,
+  });
+  const rcptCanLF = await canLF.deploymentTransaction().wait(2);
+  const canLFAddr = await canLF.getAddress();
+  creationTxHashes[canLFAddr] = rcptCanLF.hash;
+  console.log(`  Canonical LauncherFactory:     ${canLFAddr}`);
 
-  const canonicalVaultFactory = await VaultFactory.deploy(
-    canonicalLauncherFactoryAddr,
+  const canVF = await VaultFactory.deploy(
+    canLFAddr,
     ethers.ZeroAddress,
     ethers.ZeroAddress,
     ethers.ZeroAddress,
+    zkPoolAddr,
     { nonce: nCanVF, gasPrice }
   );
-  const rcptCanVF = await canonicalVaultFactory.deploymentTransaction().wait(2);
-  const canonicalVaultFactoryAddr = await canonicalVaultFactory.getAddress();
-  if (canonicalVaultFactoryAddr.toLowerCase() !== predCanonicalVaultFactory.toLowerCase()) {
-    throw new Error(`Canonical VaultFactory nonce mismatch`);
-  }
-  creationTxHashes[canonicalVaultFactoryAddr] = rcptCanVF.hash;
-  console.log(`  Canonical PoodfunGhostVaultFactory:    ${canonicalVaultFactoryAddr}`);
+  const rcptCanVF = await canVF.deploymentTransaction().wait(2);
+  const canVFAddr = await canVF.getAddress();
+  if (canVFAddr.toLowerCase() !== predCanonicalVF.toLowerCase()) throw new Error('Canonical VF nonce mismatch');
+  creationTxHashes[canVFAddr] = rcptCanVF.hash;
+  console.log(`  Canonical VaultFactory:        ${canVFAddr}`);
+
+  await waitTx(
+    zkPoolC.setFactoryAuthorized(canVFAddr, true, { nonce: takeNonce(), gasPrice }),
+    'Authorize Canonical VaultFactory on ZkPool'
+  );
 
   deployment.canonicalFlapFactories = {
-    PoodfunGhostLauncherFactory: canonicalLauncherFactoryAddr,
-    PoodfunGhostLauncherBeacon: await canonicalLauncherFactory.beacon(),
-    PoodfunGhostLauncherImpl: await canonicalLauncherFactory.beaconImplementation(),
-    PoodfunGhostVaultFactory: canonicalVaultFactoryAddr,
-    PoodfunGhostVaultBeacon: await canonicalVaultFactory.beacon(),
-    PoodfunGhostVaultImpl: await canonicalVaultFactory.beaconImplementation(),
+    PoodfunGhostLauncherFactory: canLFAddr,
+    PoodfunGhostLauncherBeacon: await canLF.beacon(),
+    PoodfunGhostLauncherImpl: await canLF.beaconImplementation(),
+    PoodfunGhostVaultFactory: canVFAddr,
+    PoodfunGhostVaultBeacon: await canVF.beacon(),
+    PoodfunGhostVaultImpl: await canVF.beaconImplementation(),
   };
   creationTxHashes[deployment.canonicalFlapFactories.PoodfunGhostLauncherBeacon] = rcptCanLF.hash;
   creationTxHashes[deployment.canonicalFlapFactories.PoodfunGhostLauncherImpl] = rcptCanLF.hash;
@@ -183,65 +350,64 @@ async function main() {
   creationTxHashes[deployment.canonicalFlapFactories.PoodfunGhostVaultImpl] = rcptCanVF.hash;
   saveManifest(deployment);
 
-  // 2. Interactive Testnet Runner
-  console.log('\n[2/4] Deploying Interactive BSC Testnet Runner...');
-  const dock = await Dock.deploy(txOpts());
-  const rcptDock = await dock.deploymentTransaction().wait(2);
-  const dockAddr = await dock.getAddress();
-  creationTxHashes[dockAddr] = rcptDock.hash;
-  console.log(`  PoodfunTestnetTokenDock: ${dockAddr}`);
+  // [3/5] Interactive Testnet Hub (reusing verified TokenDock)
+  console.log('\n[3/5] Deploying Interactive v3.1.0 BSC Testnet Hub...');
+  let dockAddr = prevManifest?.interactiveTestnet?.PoodfunTestnetTokenDock;
+  if (dockAddr && (await ethers.provider.getCode(dockAddr)) !== '0x') {
+    if (prevManifest?.creationTxHashes?.[dockAddr]) creationTxHashes[dockAddr] = prevManifest.creationTxHashes[dockAddr];
+    console.log(`  PoodfunTestnetTokenDock:       ${dockAddr} [REUSED]`);
+  } else {
+    const dock = await Dock.deploy({ nonce: takeNonce(), gasPrice });
+    const rcptDock = await dock.deploymentTransaction().wait(2);
+    dockAddr = await dock.getAddress();
+    creationTxHashes[dockAddr] = rcptDock.hash;
+  }
 
-  const portal = await Portal.deploy(dockAddr, txOpts());
+  const portal = await Portal.deploy(dockAddr, zkPoolAddr, { nonce: takeNonce(), gasPrice });
   const rcptPortal = await portal.deploymentTransaction().wait(2);
   const portalAddr = await portal.getAddress();
   creationTxHashes[portalAddr] = rcptPortal.hash;
-  console.log(`  PoodfunTestnetPortal:    ${portalAddr}`);
+  console.log(`  PoodfunTestnetPortal v3.1:     ${portalAddr}`);
 
   const nIntLF = takeNonce();
   const nIntVF = takeNonce();
-  const predInteractiveVaultFactory = ethers.getCreateAddress({ from: deployer.address, nonce: nIntVF });
+  const predIntVF = ethers.getCreateAddress({ from: deployer.address, nonce: nIntVF });
 
-  const interactiveLauncherFactory = await LauncherFactory.deploy(
-    portalAddr,
-    deployer.address,
-    predInteractiveVaultFactory,
-    { nonce: nIntLF, gasPrice }
-  );
-  const rcptIntLF = await interactiveLauncherFactory.deploymentTransaction().wait(2);
-  const interactiveLauncherFactoryAddr = await interactiveLauncherFactory.getAddress();
-  creationTxHashes[interactiveLauncherFactoryAddr] = rcptIntLF.hash;
-  console.log(`  Interactive PoodfunGhostLauncherFactory: ${interactiveLauncherFactoryAddr}`);
+  const intLF = await LauncherFactory.deploy(portalAddr, deployer.address, predIntVF, { nonce: nIntLF, gasPrice });
+  const rcptIntLF = await intLF.deploymentTransaction().wait(2);
+  const intLFAddr = await intLF.getAddress();
+  creationTxHashes[intLFAddr] = rcptIntLF.hash;
+  console.log(`  Interactive LauncherFac:       ${intLFAddr}`);
 
-  const interactiveVaultFactory = await VaultFactory.deploy(
-    interactiveLauncherFactoryAddr,
-    portalAddr,
-    deployer.address,
-    dockAddr,
-    { nonce: nIntVF, gasPrice }
-  );
-  const rcptIntVF = await interactiveVaultFactory.deploymentTransaction().wait(2);
-  const interactiveVaultFactoryAddr = await interactiveVaultFactory.getAddress();
-  if (interactiveVaultFactoryAddr.toLowerCase() !== predInteractiveVaultFactory.toLowerCase()) {
-    throw new Error(`Interactive VaultFactory nonce mismatch`);
-  }
-  creationTxHashes[interactiveVaultFactoryAddr] = rcptIntVF.hash;
-  console.log(`  Interactive PoodfunGhostVaultFactory:    ${interactiveVaultFactoryAddr}`);
+  const intVF = await VaultFactory.deploy(intLFAddr, portalAddr, deployer.address, dockAddr, zkPoolAddr, {
+    nonce: nIntVF,
+    gasPrice,
+  });
+  const rcptIntVF = await intVF.deploymentTransaction().wait(2);
+  const intVFAddr = await intVF.getAddress();
+  if (intVFAddr.toLowerCase() !== predIntVF.toLowerCase()) throw new Error('Interactive VF nonce mismatch');
+  creationTxHashes[intVFAddr] = rcptIntVF.hash;
+  console.log(`  Interactive VaultFac:          ${intVFAddr}`);
 
   await waitTx(
-    portal.setLauncherFactoryEnabled(interactiveLauncherFactoryAddr, true, { nonce: takeNonce() }),
-    'Enable interactive LauncherFactory on Portal'
+    portal.setLauncherFactoryEnabled(intLFAddr, true, { nonce: takeNonce(), gasPrice }),
+    'Enable interactive v3.1 LauncherFactory'
+  );
+  await waitTx(
+    zkPoolC.setFactoryAuthorized(intVFAddr, true, { nonce: takeNonce(), gasPrice }),
+    'Authorize Interactive VaultFactory on ZkPool'
   );
 
   const saltFee = await portal.SALT_LOCK_FEE();
   deployment.interactiveTestnet = {
     PoodfunTestnetTokenDock: dockAddr,
     PoodfunTestnetPortal: portalAddr,
-    PoodfunGhostLauncherFactory: interactiveLauncherFactoryAddr,
-    PoodfunGhostLauncherBeacon: await interactiveLauncherFactory.beacon(),
-    PoodfunGhostLauncherImpl: await interactiveLauncherFactory.beaconImplementation(),
-    PoodfunGhostVaultFactory: interactiveVaultFactoryAddr,
-    PoodfunGhostVaultBeacon: await interactiveVaultFactory.beacon(),
-    PoodfunGhostVaultImpl: await interactiveVaultFactory.beaconImplementation(),
+    PoodfunGhostLauncherFactory: intLFAddr,
+    PoodfunGhostLauncherBeacon: await intLF.beacon(),
+    PoodfunGhostLauncherImpl: await intLF.beaconImplementation(),
+    PoodfunGhostVaultFactory: intVFAddr,
+    PoodfunGhostVaultBeacon: await intVF.beacon(),
+    PoodfunGhostVaultImpl: await intVF.beaconImplementation(),
     saltLockFeeWei: saltFee.toString(),
   };
   creationTxHashes[deployment.interactiveTestnet.PoodfunGhostLauncherBeacon] = rcptIntLF.hash;
@@ -250,8 +416,8 @@ async function main() {
   creationTxHashes[deployment.interactiveTestnet.PoodfunGhostVaultImpl] = rcptIntVF.hash;
   saveManifest(deployment);
 
-  // 3. Multi-Pair Quote Faucets (reuse already-deployed & verified v1.2 faucets to save gas and preserve user balances!)
-  console.log('\n[3/4] Wiring Multi-Pair Quote Faucets...');
+  // [4/5] Reuse Verified Multi-Pair Quote Faucets
+  console.log('\n[4/5] Wiring Multi-Pair Quote Faucets...');
   const quoteSpecs = [
     { key: 'tUSDT', name: 'Testnet Tether USD', symbol: 'tUSDT', drip: '5000', priceUsd: '1', category: 'STABLECOIN', mainnetMirror: '0x55d398326f99059fF775485246999027B3197955' },
     { key: 'tUSD1', name: 'Testnet World Liberty USD1', symbol: 'tUSD1', drip: '5000', priceUsd: '1', category: 'STABLECOIN', mainnetMirror: '0x8d0D000Ee44948FC98c9B98A4FA4921476f08B0d' },
@@ -259,19 +425,15 @@ async function main() {
     { key: 'tNVDAon', name: 'Testnet Ondo NVIDIA Token', symbol: 'tNVDAon', drip: '200', priceUsd: '135', category: 'STOCK_RWA', mainnetMirror: '0xa9ee28c80f960b889dfbd1902055218cba016f75' },
     { key: 'tAAPLon', name: 'Testnet Ondo Apple Token', symbol: 'tAAPLon', drip: '100', priceUsd: '230', category: 'STOCK_RWA', mainnetMirror: '0x390a684ef9cade28a7ad0dfa61ab1eb3842618c4' },
   ];
-
   const quoteInstances = {};
   for (const spec of quoteSpecs) {
     const existing = prevManifest?.quoteTokens?.[spec.key]?.address;
-    let c;
-    let addr;
+    let c, addr;
     if (existing && (await ethers.provider.getCode(existing)) !== '0x') {
       c = await ethers.getContractAt('PoodfunTestnetQuoteToken', existing);
       addr = existing;
-      if (prevManifest?.creationTxHashes?.[addr]) {
-        creationTxHashes[addr] = prevManifest.creationTxHashes[addr];
-      }
-      console.log(`  ${spec.symbol.padEnd(8)} (${spec.category}): ${addr} [REUSED]`);
+      if (prevManifest?.creationTxHashes?.[addr]) creationTxHashes[addr] = prevManifest.creationTxHashes[addr];
+      console.log(`  ${spec.symbol.padEnd(8)}: ${addr} [REUSED]`);
     } else {
       c = await QuoteFaucet.deploy(
         spec.name,
@@ -284,7 +446,6 @@ async function main() {
       const rcpt = await c.deploymentTransaction().wait(2);
       addr = await c.getAddress();
       creationTxHashes[addr] = rcpt.hash;
-      console.log(`  ${spec.symbol.padEnd(8)} (${spec.category}): ${addr} [DEPLOYED]`);
     }
     quoteInstances[spec.key] = c;
     deployment.quoteTokens[spec.key] = {
@@ -300,234 +461,276 @@ async function main() {
   }
   saveManifest(deployment);
 
-  // Ensure deployer has fresh faucet balances for seeding
-  if ((await quoteInstances.tTSLAon.balanceOf(deployer.address)) < ethers.parseEther('250')) {
-    await waitTx(quoteInstances.tTSLAon.claimFaucet({ nonce: takeNonce(), gasPrice }), 'Mint tTSLAon for seeding');
+  if ((await quoteInstances.tTSLAon.balanceOf(deployer.address)) < ethers.parseEther('180')) {
+    await waitTx(quoteInstances.tTSLAon.claimFaucet({ nonce: takeNonce(), gasPrice }), 'Mint tTSLAon');
     await waitTx(quoteInstances.tTSLAon.claimFaucet({ nonce: takeNonce(), gasPrice }), 'Mint tTSLAon #2');
   }
-  if ((await quoteInstances.tNVDAon.balanceOf(deployer.address)) < ethers.parseEther('350')) {
-    await waitTx(quoteInstances.tNVDAon.claimFaucet({ nonce: takeNonce(), gasPrice }), 'Mint tNVDAon for seeding');
+  if ((await quoteInstances.tNVDAon.balanceOf(deployer.address)) < ethers.parseEther('260')) {
+    await waitTx(quoteInstances.tNVDAon.claimFaucet({ nonce: takeNonce(), gasPrice }), 'Mint tNVDAon');
     await waitTx(quoteInstances.tNVDAon.claimFaucet({ nonce: takeNonce(), gasPrice }), 'Mint tNVDAon #2');
   }
-  if ((await quoteInstances.tUSD1.balanceOf(deployer.address)) < ethers.parseEther('2000')) {
-    await waitTx(quoteInstances.tUSD1.claimFaucet({ nonce: takeNonce(), gasPrice }), 'Mint tUSD1 for seeding');
+  if ((await quoteInstances.tUSDT.balanceOf(deployer.address)) < ethers.parseEther('3500')) {
+    await waitTx(quoteInstances.tUSDT.claimFaucet({ nonce: takeNonce(), gasPrice }), 'Mint tUSDT');
   }
 
-  // 4. Seed 4 Live Flagship Launches (3 Instant 1-Click Live V2 + 1 Optional Ghost Seed Curve!)
-  console.log('\n[4/4] Seeding 4 Live v1.3 Flagship Launches on BSC Testnet...');
+  // [5/5] Seed 4 Flagship v3.1.0 Coins with Independent-Relayer Groth16 ZK Claims + ZK Reward Smoke Test!
+  console.log('\n[5/5] Seeding 4 Live v3.1.0 Flagship Launches with REAL Depth-16 Groth16 ZK Proofs...');
 
-  // Launch #1: POODG / tBNB (1-CLICK INSTANT LIVE V2 — 80% Public Float!)
-  {
-    const targetRaise = ethers.parseEther('0.002');
+  async function seedLaunch({
+    name,
+    symbol,
+    quoteKey,
+    quoteTokenAddr,
+    targetRaise,
+    buyZkAmt,
+    buyStdAmt,
+    metaObj,
+    vestDur = 30 * 86400,
+    epDur = 86400,
+    testRewardClaim = false,
+  }) {
     const cfg = {
-      name: 'Poodfun Genesis',
-      symbol: 'POODG',
-      meta: JSON.stringify({
-        tagline: 'Flagship Instant Shielded BNB Launch — 80% Live V2 Public Pool (LP Burned) & 1-Click Stealth Buy',
-        category: 'DeFi / Privacy',
-        accent: '#52e3be',
-        image: '/tokens/poodg.png',
-      }),
-      salt: makeLaunchSalt('poodg-v13'),
-      quoteToken: ethers.ZeroAddress,
+      name,
+      symbol,
+      meta: JSON.stringify(metaObj),
+      salt: makeLaunchSalt(symbol.toLowerCase()),
+      quoteToken: quoteTokenAddr,
       targetRaise,
       saleDuration: 7 * 86400,
-      vestingDuration: 30 * 86400,
-      epochDuration: 86400,
-      vaultFactory: interactiveVaultFactoryAddr,
+      vestingDuration: vestDur,
+      epochDuration: epDur,
+      vaultFactory: intVFAddr,
       platformTreasury: deployer.address,
     };
-    const notes = [0, 1, 2, 3].map(() => makeRandomGhostNote());
+    const isNative = quoteTokenAddr === ethers.ZeroAddress;
+    if (!isNative) {
+      await waitTx(quoteInstances[quoteKey].approve(portalAddr, targetRaise, { nonce: takeNonce(), gasPrice }), `Approve ${symbol} LP`);
+    }
+    const notes = [makeRandomGhostNote(), makeRandomGhostNote()];
+    const half = targetRaise / 2n;
     const rcptLaunch = await waitTx(
       portal.instantLaunchCoin(
-        interactiveLauncherFactoryAddr,
+        intLFAddr,
         encodeLaunchConfig(cfg),
         notes.map((n) => n.commitment),
-        [0, 1, 2, 3].map(() => ethers.parseEther('0.0005')),
-        { value: saltFee + targetRaise, nonce: takeNonce(), gasPrice }
+        [half, targetRaise - half],
+        { value: isNative ? saltFee + targetRaise : saltFee, nonce: takeNonce(), gasPrice }
       ),
-      '1-Click Instant Launch #1 POODG (tBNB -> 80% V2 Pool)'
+      `v3.1 Instant Launch ${symbol} (${quoteKey})`
     );
-    const launcherAddr = extractLauncherFromReceipt(portal, rcptLaunch);
+    const launcherAddr = extractEvent(portal, rcptLaunch, 'FlapNewLauncherCreated').args.launcher;
     const launcher = await ethers.getContractAt('PoodfunGhostLauncher', launcherAddr);
-
     const tokenAddr = await launcher.token();
     const poolAddr = await launcher.pool();
     const vaultAddr = await launcher.vault();
     creationTxHashes[tokenAddr] = rcptLaunch.hash;
     creationTxHashes[poolAddr] = rcptLaunch.hash;
+
     const pool = await ethers.getContractAt('PoodfunV2AmmPool', poolAddr);
+    const vault = await ethers.getContractAt('PoodfunGhostVault', vaultAddr);
     const tok = await ethers.getContractAt('PoodfunLaunchedToken', tokenAddr);
-    const stealthAddr = ethers.Wallet.createRandom().address;
+    if (!isNative) {
+      await waitTx(
+        quoteInstances[quoteKey].approve(poolAddr, buyZkAmt * 2n + buyStdAmt, { nonce: takeNonce(), gasPrice }),
+        `Approve ${symbol} swaps`
+      );
+    }
 
-    await waitTx(pool.swapBuy(ethers.parseEther('0.0004'), 1n, { value: ethers.parseEther('0.0004'), nonce: takeNonce(), gasPrice }), 'POODG Buy #1');
-    await waitTx(pool.swapBuyTo(ethers.parseEther('0.0006'), 1n, stealthAddr, { value: ethers.parseEther('0.0006'), nonce: takeNonce(), gasPrice }), 'POODG Shielded Buy #2');
-    const sellAmt = (await tok.balanceOf(deployer.address)) / 3n;
-    await waitTx(tok.approve(poolAddr, sellAmt, { nonce: takeNonce(), gasPrice }), 'POODG Approve Sell');
-    await waitTx(pool.swapSell(sellAmt, 1n, { nonce: takeNonce(), gasPrice }), 'POODG Sell #1');
-
-    deployment.seededLaunches.push({ name: 'Poodfun Genesis', symbol: 'POODG', quote: 'tBNB', launcher: launcherAddr, token: tokenAddr, pool: poolAddr, vault: vaultAddr, status: 'LIVE_V2' });
-    saveManifest(deployment);
-  }
-
-  // Launch #2: AETHR / tTSLAon (1-CLICK INSTANT LIVE V2 Stock Pair!)
-  {
-    const tsla = quoteInstances.tTSLAon;
-    const targetRaise = ethers.parseEther('100');
-    const cfg = {
-      name: 'Aether Robotics',
-      symbol: 'AETHR',
-      meta: JSON.stringify({
-        tagline: 'Autonomous Robotics Paired Against Real Ondo TSLAon Stock Liquidity — 80% V2 Public Float',
-        category: 'AI / Stock Pair',
-        accent: '#5cc8f5',
-        image: '/tokens/aethr.png',
+    const tSec = randomField();
+    const tNul = randomField();
+    const rSec = randomField();
+    const rNul = randomField();
+    const rcZk1 = await waitTx(
+      pool.buyShieldedZk(buyZkAmt, 1n, pHash(tSec, tNul), pHash(rSec, rNul), {
+        value: isNative ? buyZkAmt : 0n,
+        nonce: takeNonce(),
+        gasPrice,
       }),
-      salt: makeLaunchSalt('aethr-v13'),
-      quoteToken: await tsla.getAddress(),
-      targetRaise,
-      saleDuration: 7 * 86400,
-      vestingDuration: 30 * 86400,
-      epochDuration: 86400,
-      vaultFactory: interactiveVaultFactoryAddr,
-      platformTreasury: deployer.address,
-    };
-    await waitTx(tsla.approve(portalAddr, targetRaise, { nonce: takeNonce(), gasPrice }), 'Approve 100 tTSLAon for Instant Launch');
-    const notes = [0, 1, 2, 3, 4].map(() => makeRandomGhostNote());
-    const rcptLaunch = await waitTx(
-      portal.instantLaunchCoin(
-        interactiveLauncherFactoryAddr,
-        encodeLaunchConfig(cfg),
-        notes.map((n) => n.commitment),
-        [0, 1, 2, 3, 4].map(() => ethers.parseEther('20')),
-        { value: saltFee, nonce: takeNonce(), gasPrice }
-      ),
-      '1-Click Instant Launch #2 AETHR (tTSLAon -> 80% V2 Pool)'
+      `${symbol} Depth-16 Groth16 ZK Private Buy #1`
     );
-    const launcherAddr = extractLauncherFromReceipt(portal, rcptLaunch);
-    const launcher = await ethers.getContractAt('PoodfunGhostLauncher', launcherAddr);
+    const zkEv = extractEvent(pool, rcZk1, 'ZkShieldedBuy');
 
-    const tokenAddr = await launcher.token();
-    const poolAddr = await launcher.pool();
-    const vaultAddr = await launcher.vault();
-    creationTxHashes[tokenAddr] = rcptLaunch.hash;
-    creationTxHashes[poolAddr] = rcptLaunch.hash;
-    const pool = await ethers.getContractAt('PoodfunV2AmmPool', poolAddr);
-    const tok = await ethers.getContractAt('PoodfunLaunchedToken', tokenAddr);
-    const stealthAddr = ethers.Wallet.createRandom().address;
-
-    await waitTx(tsla.approve(poolAddr, ethers.parseEther('120'), { nonce: takeNonce(), gasPrice }), 'Approve tTSLAon for swaps');
-    await waitTx(pool.swapBuy(ethers.parseEther('25'), 1n, { nonce: takeNonce(), gasPrice }), 'AETHR Buy 25 tTSLAon');
-    await waitTx(pool.swapBuyTo(ethers.parseEther('40'), 1n, stealthAddr, { nonce: takeNonce(), gasPrice }), 'AETHR Shielded Buy 40 tTSLAon');
-    const sellAethr = (await tok.balanceOf(deployer.address)) / 4n;
-    await waitTx(tok.approve(poolAddr, sellAethr, { nonce: takeNonce(), gasPrice }), 'Approve AETHR Sell');
-    await waitTx(pool.swapSell(sellAethr, 1n, { nonce: takeNonce(), gasPrice }), 'AETHR Sell');
-    await waitTx(pool.swapBuy(ethers.parseEther('35'), 1n, { nonce: takeNonce(), gasPrice }), 'AETHR Buy 35 tTSLAon');
-
-    deployment.seededLaunches.push({ name: 'Aether Robotics', symbol: 'AETHR', quote: 'tTSLAon', launcher: launcherAddr, token: tokenAddr, pool: poolAddr, vault: vaultAddr, status: 'LIVE_V2' });
-    saveManifest(deployment);
-  }
-
-  // Launch #3: HLC / tNVDAon (1-CLICK INSTANT LIVE V2 Stock Pair!)
-  {
-    const nvda = quoteInstances.tNVDAon;
-    const targetRaise = ethers.parseEther('160');
-    const cfg = {
-      name: 'Helios Compute',
-      symbol: 'HLC',
-      meta: JSON.stringify({
-        tagline: 'Decentralized GPU Inference Network — Instant 80% V2 Pool Paired With Ondo NVDAon',
-        category: 'DePIN / Stock Pair',
-        accent: '#48dfa8',
-        image: '/tokens/hlc.png',
-      }),
-      salt: makeLaunchSalt('hlc-v13'),
-      quoteToken: await nvda.getAddress(),
-      targetRaise,
-      saleDuration: 7 * 86400,
-      vestingDuration: 30 * 86400,
-      epochDuration: 86400,
-      vaultFactory: interactiveVaultFactoryAddr,
-      platformTreasury: deployer.address,
-    };
-    await waitTx(nvda.approve(portalAddr, targetRaise, { nonce: takeNonce(), gasPrice }), 'Approve 160 tNVDAon for Instant Launch');
-    const notes = [0, 1, 2, 3].map(() => makeRandomGhostNote());
-    const rcptLaunch = await waitTx(
-      portal.instantLaunchCoin(
-        interactiveLauncherFactoryAddr,
-        encodeLaunchConfig(cfg),
-        notes.map((n) => n.commitment),
-        [0, 1, 2, 3].map(() => ethers.parseEther('40')),
-        { value: saltFee, nonce: takeNonce(), gasPrice }
-      ),
-      '1-Click Instant Launch #3 HLC (tNVDAon -> 80% V2 Pool)'
-    );
-    const launcherAddr = extractLauncherFromReceipt(portal, rcptLaunch);
-    const launcher = await ethers.getContractAt('PoodfunGhostLauncher', launcherAddr);
-
-    const tokenAddr = await launcher.token();
-    const poolAddr = await launcher.pool();
-    const vaultAddr = await launcher.vault();
-    creationTxHashes[tokenAddr] = rcptLaunch.hash;
-    creationTxHashes[poolAddr] = rcptLaunch.hash;
-    const pool = await ethers.getContractAt('PoodfunV2AmmPool', poolAddr);
-    const stealthAddr = ethers.Wallet.createRandom().address;
-
-    await waitTx(nvda.approve(poolAddr, ethers.parseEther('90'), { nonce: takeNonce(), gasPrice }), 'Approve tNVDAon for swaps');
-    await waitTx(pool.swapBuyTo(ethers.parseEther('35'), 1n, stealthAddr, { nonce: takeNonce(), gasPrice }), 'HLC Shielded Buy 35 tNVDAon');
-    await waitTx(pool.swapBuy(ethers.parseEther('50'), 1n, { nonce: takeNonce(), gasPrice }), 'HLC Buy 50 tNVDAon');
-
-    deployment.seededLaunches.push({ name: 'Helios Compute', symbol: 'HLC', quote: 'tNVDAon', launcher: launcherAddr, token: tokenAddr, pool: poolAddr, vault: vaultAddr, status: 'LIVE_V2' });
-    saveManifest(deployment);
-  }
-
-  // Launch #4: KSTL / tUSD1 (OPTIONAL FAST GHOST SEED POOL — 60% Filled, Ready for 1-Click Fill & Graduate Demo!)
-  {
-    const usd1 = quoteInstances.tUSD1;
-    const targetRaise = ethers.parseEther('2500');
-    const cfg = {
-      name: 'Kestrel AI',
-      symbol: 'KSTL',
-      meta: JSON.stringify({
-        tagline: 'Autonomous On-Chain Research Agents — Fast Ghost Seed Pool Paired With World Liberty USD1',
-        category: 'AI Agents / USD1',
-        accent: '#60A5FA',
-        image: '/tokens/kstl.png',
-      }),
-      salt: makeLaunchSalt('kstl-v13'),
-      quoteToken: await usd1.getAddress(),
-      targetRaise,
-      saleDuration: 14 * 86400,
-      vestingDuration: 30 * 86400,
-      epochDuration: 86400,
-      vaultFactory: interactiveVaultFactoryAddr,
-      platformTreasury: deployer.address,
-    };
-    const rcptCreate = await waitTx(
-      portal.newLauncher(interactiveLauncherFactoryAddr, encodeLaunchConfig(cfg), { value: saltFee, nonce: takeNonce(), gasPrice }),
-      'Create Launch #4 KSTL (tUSD1 Optional Ghost Seed)'
-    );
-    const launcherAddr = extractLauncherFromReceipt(portal, rcptCreate);
-    const launcher = await ethers.getContractAt('PoodfunGhostLauncher', launcherAddr);
-
-    await waitTx(usd1.approve(launcherAddr, ethers.parseEther('1500'), { nonce: takeNonce(), gasPrice }), 'Approve 1500 tUSD1');
-    const notes = [0, 1, 2].map(() => makeRandomGhostNote());
     await waitTx(
-      launcher.contributeShielded(
-        notes.map((n) => n.commitment),
-        [0, 1, 2].map(() => ethers.parseEther('500')),
-        { nonce: takeNonce(), gasPrice }
-      ),
-      'Seed 60% Ghost Seed Pool (3 x 500 tUSD1 Ghost Notes)'
+      pool.buyShieldedZk(buyZkAmt, 1n, pHash(randomField(), randomField()), pHash(randomField(), randomField()), {
+        value: isNative ? buyZkAmt : 0n,
+        nonce: takeNonce(),
+        gasPrice,
+      }),
+      `${symbol} Depth-16 Groth16 ZK Private Buy #2 (anonymity set growth)`
     );
 
-    deployment.seededLaunches.push({ name: 'Kestrel AI', symbol: 'KSTL', quote: 'tUSD1', launcher: launcherAddr, status: 'FUNDRAISING' });
+    // REAL Groth16 Anti-Fingerprint Partial Claim via INDEPENDENT BOUND RELAYER (zero link to buyer deployer!)
+    const allLeaves = await fetchAllLeaves(zkPoolC);
+    const tokenDomain = computeDomain(97, zkPoolAddr, tokenAddr, 1);
+    const shieldedAmt = zkEv.args.tokensShielded;
+    let roundWithdraw = (shieldedAmt / 2n / 10n ** 18n) * 10n ** 18n;
+    if (roundWithdraw === 0n) roundWithdraw = shieldedAmt / 2n || shieldedAmt;
+    let chNul = randomField();
+    while (chNul === tNul) chNul = randomField();
+
+    const freshRecipient = ethers.Wallet.createRandom().address;
+    const proof = await proveShieldedWithdraw({
+      leaves: allLeaves,
+      leafIndex: Number(zkEv.args.tokenLeafIndex),
+      secret: tSec,
+      nullifier: tNul,
+      noteAmount: shieldedAmt,
+      domain: tokenDomain,
+      withdrawAmount: roundWithdraw,
+      changeSecret: randomField(),
+      changeNullifier: chNul,
+      recipient: freshRecipient,
+      relayer: demoRelayer.address,
+      relayerFeeBps: 50,
+    });
+    await waitTx(
+      zkPoolC
+        .connect(demoRelayer)
+        .claimShieldedTokens(
+          proof.pA,
+          proof.pB,
+          proof.pC,
+          proof.root,
+          proof.nullifierHash,
+          tokenAddr,
+          roundWithdraw,
+          proof.changeCommitment,
+          freshRecipient,
+          demoRelayer.address,
+          50,
+          { nonce: takeRelayerNonce(), gasPrice }
+        ),
+      `${symbol} Independent-Relayer Groth16 Partial Claim -> fresh ${freshRecipient.slice(0, 10)}...`
+    );
+
+    if (testRewardClaim) {
+      const rewLeaves = await fetchAllLeaves(zkPoolC);
+      const rewDomain = computeDomain(97, zkPoolAddr, vaultAddr, 2);
+      const rewShares = zkEv.args.rewardShares;
+      const freshRewRecipient = ethers.Wallet.createRandom().address;
+      const rewProof = await proveShieldedWithdraw({
+        leaves: rewLeaves,
+        leafIndex: Number(zkEv.args.rewardLeafIndex),
+        secret: rSec,
+        nullifier: rNul,
+        noteAmount: rewShares,
+        domain: rewDomain,
+        withdrawAmount: rewShares,
+        changeSecret: 0n,
+        changeNullifier: 0n,
+        recipient: freshRewRecipient,
+        relayer: demoRelayer.address,
+        relayerFeeBps: 50,
+      });
+      await waitTx(
+        vault
+          .connect(demoRelayer)
+          .claimZkReward(
+            rewProof.pA,
+            rewProof.pB,
+            rewProof.pC,
+            rewProof.root,
+            rewProof.nullifierHash,
+            rewShares,
+            0n,
+            freshRewRecipient,
+            demoRelayer.address,
+            50,
+            { nonce: takeRelayerNonce(), gasPrice }
+          ),
+        `${symbol} Independent-Relayer Groth16 ZK Quote Reward Claim -> fresh ${freshRewRecipient.slice(0, 10)}...`
+      );
+    }
+
+    await waitTx(pool.swapBuy(buyStdAmt, 1n, { value: isNative ? buyStdAmt : 0n, nonce: takeNonce(), gasPrice }), `${symbol} Standard Buy`);
+    const sellAmt = (await tok.balanceOf(deployer.address)) / 3n;
+    if (sellAmt > 0n) {
+      await waitTx(tok.approve(poolAddr, sellAmt, { nonce: takeNonce(), gasPrice }), `Approve ${symbol} Sell`);
+      await waitTx(pool.swapSell(sellAmt, 1n, { nonce: takeNonce(), gasPrice }), `${symbol} Sell`);
+    }
+
+    deployment.seededLaunches.push({ name, symbol, quote: quoteKey, launcher: launcherAddr, token: tokenAddr, pool: poolAddr, vault: vaultAddr, status: 'LIVE_V2' });
     saveManifest(deployment);
   }
+
+  await seedLaunch({
+    name: 'Poodfun Genesis',
+    symbol: 'POODG',
+    quoteKey: 'tBNB',
+    quoteTokenAddr: ethers.ZeroAddress,
+    targetRaise: ethers.parseEther('0.0004'),
+    buyZkAmt: ethers.parseEther('0.0001'),
+    buyStdAmt: ethers.parseEther('0.0001'),
+    testRewardClaim: true,
+    metaObj: {
+      tagline: 'Flagship Groth16 ZK BNB Launch — Depth-16 Poseidon Merkle Pool, Anti-Fingerprint Claims & 2% Fee',
+      category: 'Native BNB · ZK',
+      accent: '#52e3be',
+      image: '/tokens/poodg.png',
+      twitter: 'https://x.com/poodfun',
+      telegram: 'https://t.me/poodfun',
+      website: 'https://poodfun.tiny-farm.xyz',
+    },
+  });
+
+  await seedLaunch({
+    name: 'Aether Robotics',
+    symbol: 'AETHR',
+    quoteKey: 'tTSLAon',
+    quoteTokenAddr: await quoteInstances.tTSLAon.getAddress(),
+    targetRaise: ethers.parseEther('100'),
+    buyZkAmt: ethers.parseEther('25'),
+    buyStdAmt: ethers.parseEther('20'),
+    metaObj: {
+      tagline: 'Autonomous Robotics Paired With Ondo TSLAon Stock — Groth16 ZK Private Pool & 2% All-in-One Fee',
+      category: 'AI · Stock Pair',
+      accent: '#5cc8f5',
+      image: '/tokens/aethr.png',
+      twitter: 'https://x.com/poodfun',
+      website: 'https://poodfun.tiny-farm.xyz',
+    },
+  });
+
+  await seedLaunch({
+    name: 'Helios Compute',
+    symbol: 'HLC',
+    quoteKey: 'tNVDAon',
+    quoteTokenAddr: await quoteInstances.tNVDAon.getAddress(),
+    targetRaise: ethers.parseEther('160'),
+    buyZkAmt: ethers.parseEther('35'),
+    buyStdAmt: ethers.parseEther('30'),
+    metaObj: {
+      tagline: 'Decentralized GPU Network Paired With Ondo NVDAon Stock — Groth16 ZK Pool & Symmetric <=2%/24h Guard',
+      category: 'DePIN · Stock Pair',
+      accent: '#48dfa8',
+      image: '/tokens/hlc.png',
+    },
+  });
+
+  await seedLaunch({
+    name: 'Kestrel AI',
+    symbol: 'KSTL',
+    quoteKey: 'tUSDT',
+    quoteTokenAddr: await quoteInstances.tUSDT.getAddress(),
+    targetRaise: ethers.parseEther('2000'),
+    buyZkAmt: ethers.parseEther('250'),
+    buyStdAmt: ethers.parseEther('200'),
+    vestDur: 3600,
+    epDur: 300,
+    metaObj: {
+      tagline: 'Autonomous AI Agents Paired With Tether USD — 1h Fast Demo Vesting, Groth16 ZK Pool & ERC-4626 Rewards',
+      category: 'AI Agents · USD',
+      accent: '#60A5FA',
+      image: '/tokens/kstl.png',
+      twitter: 'https://x.com/poodfun',
+      telegram: 'https://t.me/poodfun',
+    },
+  });
 
   const endBal = await ethers.provider.getBalance(deployer.address);
-  console.log('\n=== Deployment Complete! ===');
-  console.log(`Remaining balance: ${ethers.formatEther(endBal)} tBNB (spent ${ethers.formatEther(bal - endBal)} tBNB)`);
+  console.log('\n=== Poodfun v3.1.0 (Audit-Hardened Groth16 ZK-SNARK) Deployment Complete! ===');
+  console.log(`Remaining deployer balance: ${ethers.formatEther(endBal)} tBNB`);
+  process.exit(0);
 }
 
 main().catch((err) => {

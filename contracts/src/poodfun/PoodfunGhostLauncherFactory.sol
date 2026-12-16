@@ -8,8 +8,8 @@ import {IDirectLaunchVaultFactory} from "src/flap/ILaunchVaultSpec.sol";
 import {LauncherDataSchema, FieldDescriptor} from "src/flap/IVaultSchemas.sol";
 import {PoodfunGhostLauncher, PoodfunLaunchConfig} from "./PoodfunGhostLauncher.sol";
 
-/// @title PoodfunGhostLauncherFactory
-/// @notice Canonical Flap Pool Launch Launcher Factory (`"lf-v1"`) for Poodfun.
+/// @title PoodfunGhostLauncherFactory (v3.1.0 — Audit-Hardened Groth16 ZK)
+/// @notice Canonical Flap Pool Launch Launcher Factory (`"lf-v1"`) for Poodfun v3.1.
 ///         Pairs strictly with `PoodfunGhostVaultFactory`. Beacon-upgradeable by Flap Guardian ONLY.
 contract PoodfunGhostLauncherFactory is LauncherFactoryBase {
     address public immutable hub;
@@ -17,9 +17,10 @@ contract PoodfunGhostLauncherFactory is LauncherFactoryBase {
     address public immutable beacon;
     address public immutable pairedVaultFactory;
 
-    uint256 public constant MIN_TARGET_RAISE = 10_000; // Ensures exact 1.5x recoupment math
+    uint256 public constant MIN_TARGET_RAISE = 10_000;
     uint256 public constant MAX_TARGET_RAISE = 100_000_000 ether;
     uint256 public constant MAX_SALE_DURATION = 30 days;
+    uint256 public constant MAX_META_LENGTH = 16_384; // Supports 100% on-chain compressed PNG/WebP token logos
     uint32 public constant MIN_VESTING_DURATION = 1 hours;
     uint32 public constant MAX_VESTING_DURATION = 365 days;
     uint32 public constant MIN_EPOCH_DURATION = 5 minutes;
@@ -80,7 +81,7 @@ contract PoodfunGhostLauncherFactory is LauncherFactoryBase {
             revert EpochDurationOutOfRange(c.epochDuration);
         }
         if (bytes(c.name).length == 0 || bytes(c.symbol).length == 0 || c.salt == bytes32(0)) revert EmptyField();
-        if (bytes(c.name).length > 64 || bytes(c.symbol).length > 32 || bytes(c.meta).length > 512) {
+        if (bytes(c.name).length > 64 || bytes(c.symbol).length > 32 || bytes(c.meta).length > MAX_META_LENGTH) {
             revert InvalidMetadataLength();
         }
 
@@ -101,19 +102,19 @@ contract PoodfunGhostLauncherFactory is LauncherFactoryBase {
 
     function launcherDataSchema() external pure override returns (LauncherDataSchema memory schema) {
         schema.description =
-            "Poodfun Shielded Curve Pool Launch: Fixed 1B supply (20% V2 Pool + 80% TokenDock). Supports BNB, USDT, USD1 & tokenized stock pairs. Auto-slices deposits into uniform Ghost Bearer Notes with <=2% V2 pool-depth 24h anti-dump vesting across ALL 800M reserved supply and automatic 2-phase tax yield recoupment.";
+            "Poodfun v3.1 Groth16 ZK Privacy Launch: Fixed 1B supply (80% V2 Pool LP Burned + 15% Direct Trader Loyalty Rewards + 5% Creator Private Vesting in Flap TokenDock). Clean 2.0% tax, Depth-16 Poseidon Merkle Pool & symmetric <=2%/24h anti-dump guard.";
         FieldDescriptor[] memory f = new FieldDescriptor[](11);
         f[0] = FieldDescriptor("name", "string", "Token name (max 64 bytes)", 0);
         f[1] = FieldDescriptor("symbol", "string", "Token symbol (max 32 bytes)", 0);
-        f[2] = FieldDescriptor("meta", "string", "Metadata JSON/URI (max 512 bytes)", 0);
-        f[3] = FieldDescriptor("salt", "bytes32", "Vanity-mined launch salt", 0);
+        f[2] = FieldDescriptor("meta", "string", "Metadata JSON including compressed on-chain logo (max 16KB)", 0);
+        f[3] = FieldDescriptor("salt", "bytes32", "Unique launch salt", 0);
         f[4] = FieldDescriptor("quoteToken", "address", "Quote asset (0x0 = BNB, or 18-dec USDT/USD1/TSLAon/NVDAon/AAPLon)", 0);
-        f[5] = FieldDescriptor("targetRaise", "uint256", "LP quote target seeded into PancakeSwap V2 Pool", 18);
-        f[6] = FieldDescriptor("saleDuration", "uint256", "Fundraising window in seconds (max 30 days)", 0);
+        f[5] = FieldDescriptor("targetRaise", "uint256", "Initial LP quote seeded into V2 Pool", 18);
+        f[6] = FieldDescriptor("saleDuration", "uint256", "Launch window in seconds", 0);
         f[7] = FieldDescriptor("vestingDuration", "uint256", "Linear vesting horizon in seconds (1h-365d)", 0);
         f[8] = FieldDescriptor("epochDuration", "uint256", "Liquidity-guard epoch window in seconds (5m-7d; scaled to <=2%/24h)", 0);
-        f[9] = FieldDescriptor("vaultFactory", "address", "Must be the paired PoodfunGhostVaultFactory", 0);
-        f[10] = FieldDescriptor("platformTreasury", "address", "Poodfun treasury receiving 5% vault fee & Flap commission", 0);
+        f[9] = FieldDescriptor("vaultFactory", "address", "Paired PoodfunGhostVaultFactory", 0);
+        f[10] = FieldDescriptor("platformTreasury", "address", "Platform treasury receiving 10% vault share & Flap commission", 0);
         schema.fields = f;
     }
 }

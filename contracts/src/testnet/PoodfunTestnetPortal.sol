@@ -10,6 +10,7 @@ import {ILauncherFactory, LauncherRecord} from "src/flap/ILauncher.sol";
 import {IDirectLaunchVaultFactory, ITokenDock} from "src/flap/ILaunchVaultSpec.sol";
 import {Distribution, DistributionTarget} from "src/flap/Distribution.sol";
 import {IStrategy} from "src/flap/IStrategy.sol";
+import {PoodfunGhostMath} from "../poodfun/PoodfunGhostMath.sol";
 
 /// @title PoodfunLaunchedToken
 /// @notice Standard 1B fixed-supply ERC-20 token minted atomically during a Poodfun Pool Launch.
@@ -51,30 +52,50 @@ contract PoodfunTestnetTokenDock is ITokenDock, ReentrancyGuard {
     }
 }
 
-/// @title PoodfunV2AmmPool
-/// @notice Reentrancy-hardened constant-product V2 AMM Pool (x * y = k) supporting Native BNB
-///         and 18-dec ERC-20 / Tokenized Stock quote pairs, with automatic 4% trading tax dispatch:
-///         80% -> `PoodfunGhostVault` (with Flap zero-value ping for ERC-20!), 15% -> Burn (`0x...dEaD`),
-///         5% -> Flap `commissionReceiver` (Platform Treasury).
+interface IPoodfunVaultZkHook {
+    function sync() external;
+    function recordDirectBuyReward(address trader, uint256 quoteWeight) external;
+    function recordZkBuyReward(uint256 rewardSecretHash, uint256 quoteWeight)
+        external
+        payable
+        returns (uint32 rewardLeafIndex, uint256 rewardCommitment, uint256 rewardShares);
+}
+
+interface IPoodfunZkPoolHook {
+    function shieldTokens(address token, uint256 secretHash, uint256 amount)
+        external
+        returns (uint32 leafIndex, uint256 commitment, uint256 actualReceived);
+}
+
+/// @title PoodfunV2AmmPool (v3.1.0 — Audit-Hardened Groth16 ZK-SNARK Pool)
+/// @notice Constant-product V2 AMM Pool (x * y = k) with clean 2.0% all-in-one tax:
+///         - Audit C-02/M-08: Rounds tax UP (`mulDivUp`) & enforces MIN_TRADE_QUOTE = 10,000 wei (no zero-tax dust swaps!)
+///         - Audit H-03: Quantizes `buyShieldedZk` shielded output down to clean whole-token `1 ether` buckets
+///           (sub-token dust stays in AMM `reserveToken` benefiting LPs, eliminating 18-decimal wei-dust fingerprinting!)
+///         - Audit M-01: Captures & emits exact `actualReceived` from `zkPool.shieldTokens`!
+///         - Audit L-02: Uses `safeApproveWithRetry`!
 contract PoodfunV2AmmPool is ReentrancyGuard {
     using SafeTransferLib for address;
 
     address public constant DEAD = 0x000000000000000000000000000000000000dEaD;
     uint256 public constant BPS = 10_000;
-    uint256 public constant TAX_BPS = 400; // 4% total buy/sell tax
-    uint256 public constant VAULT_SHARE_BPS = 8000; // 80% of tax -> PoodfunGhostVault
-    uint256 public constant COMMISSION_SHARE_BPS = 500; // 5% of tax -> commissionReceiver (Platform)
+    uint256 public constant TAX_BPS = 200; // Clean 2.0% all-in-one tax
+    uint256 public constant VAULT_SHARE_BPS = 8500; // 85% of tax -> PoodfunGhostVault
+    uint256 public constant COMMISSION_SHARE_BPS = 500; // 5% of tax -> Flap commissionReceiver
+    uint256 public constant MIN_TRADE_QUOTE = 10_000; // Prevents zero-tax dust buys/sells
 
     address public immutable portal;
     address public immutable token;
     address public immutable quoteToken;
     address public immutable vault;
     address public immutable commissionReceiver;
+    address public immutable zkPool;
 
     uint256 public reserveToken;
     uint256 public reserveQuote;
     uint256 public totalVolumeQuote;
     uint256 public tradeCount;
+    uint256 public zkBuyCount;
 
     event PoolSeeded(uint256 reserveToken, uint256 reserveQuote);
     event PoolSwap(
@@ -86,18 +107,35 @@ contract PoodfunV2AmmPool is ReentrancyGuard {
         uint256 newReserveToken,
         uint256 newReserveQuote
     );
+    event ZkShieldedBuy(
+        uint32 indexed tokenLeafIndex,
+        uint32 indexed rewardLeafIndex,
+        uint256 tokenCommitment,
+        uint256 rewardCommitment,
+        uint256 quoteIn,
+        uint256 tokensShielded,
+        uint256 rewardShares
+    );
 
     error OnlyPortal();
     error ZeroAmount();
     error InvalidValue();
     error SlippageExceeded();
+    error InvalidCommitment();
 
-    constructor(address token_, address quoteToken_, address vault_, address commissionReceiver_) {
+    constructor(
+        address token_,
+        address quoteToken_,
+        address vault_,
+        address commissionReceiver_,
+        address zkPool_
+    ) {
         portal = msg.sender;
         token = token_;
         quoteToken = quoteToken_;
         vault = vault_;
         commissionReceiver = commissionReceiver_;
+        zkPool = zkPool_;
     }
 
     function seed(uint256 tokenAmount, uint256 quoteAmount) external payable nonReentrant {
@@ -107,8 +145,7 @@ contract PoodfunV2AmmPool is ReentrancyGuard {
 
         uint256 tokBefore = IERC20(token).balanceOf(address(this));
         token.safeTransferFrom(msg.sender, address(this), tokenAmount);
-        uint256 tokReceived = IERC20(token).balanceOf(address(this)) - tokBefore;
-        require(tokReceived == tokenAmount, "TOKEN_MISMATCH");
+        require(IERC20(token).balanceOf(address(this)) - tokBefore == tokenAmount, "TOKEN_MISMATCH");
 
         if (quoteToken == address(0)) {
             if (msg.value != quoteAmount) revert InvalidValue();
@@ -116,8 +153,7 @@ contract PoodfunV2AmmPool is ReentrancyGuard {
             if (msg.value != 0) revert InvalidValue();
             uint256 qBefore = IERC20(quoteToken).balanceOf(address(this));
             quoteToken.safeTransferFrom(msg.sender, address(this), quoteAmount);
-            uint256 qReceived = IERC20(quoteToken).balanceOf(address(this)) - qBefore;
-            require(qReceived == quoteAmount, "QUOTE_MISMATCH");
+            require(IERC20(quoteToken).balanceOf(address(this)) - qBefore == quoteAmount, "QUOTE_MISMATCH");
         }
 
         reserveToken = tokenAmount;
@@ -135,24 +171,82 @@ contract PoodfunV2AmmPool is ReentrancyGuard {
     }
 
     function swapBuy(uint256 quoteIn, uint256 minTokensOut) external payable nonReentrant returns (uint256 tokensOut) {
-        return _swapBuy(quoteIn, minTokensOut, msg.sender);
+        uint256 taxQuote;
+        (tokensOut, taxQuote) = _executeBuyMath(quoteIn, minTokensOut);
+        IPoodfunVaultZkHook(vault).recordDirectBuyReward(msg.sender, quoteIn);
+        _dispatchTax(taxQuote);
+        token.safeTransfer(msg.sender, tokensOut);
+        emit PoolSwap(msg.sender, true, quoteIn, tokensOut, taxQuote, reserveToken, reserveQuote);
     }
 
-    /// @notice 1-click Shielded Stealth Buy: settles swap atomically and routes tokens directly to an unlinked
-    ///         ephemeral stealth address (`recipient`), breaking holder/wallet correlation on block explorers
-    ///         with zero manual registration or commit-reveal wait.
-    function swapBuyTo(uint256 quoteIn, uint256 minTokensOut, address recipient)
+    /// @notice TRUE Unlinkable Groth16 ZK-SNARK Shielded Buy (Depth-16 Poseidon Merkle Tree):
+    ///         - Audit H-03: Quantizes shielded token amount down to whole-token `1 ether` buckets (sub-token dust stays in AMM!)
+    ///         - Audit M-01: Captures and emits `actualReceived` from `zkPool.shieldTokens`!
+    function buyShieldedZk(
+        uint256 quoteIn,
+        uint256 minTokensOut,
+        uint256 tokenSecretHash,
+        uint256 rewardSecretHash
+    )
         external
         payable
         nonReentrant
-        returns (uint256 tokensOut)
+        returns (
+            uint32 tokenLeafIndex,
+            uint32 rewardLeafIndex,
+            uint256 tokensShielded,
+            uint256 rewardShares
+        )
     {
-        require(recipient != address(0), "ZERO_RECIPIENT");
-        return _swapBuy(quoteIn, minTokensOut, recipient);
+        if (tokenSecretHash == 0 || rewardSecretHash == 0) revert InvalidCommitment();
+        uint256 rawTokensOut;
+        uint256 taxQuote;
+        (rawTokensOut, taxQuote) = _executeBuyMath(quoteIn, minTokensOut);
+
+        // Audit H-03: Quantize shielded output to clean whole-token buckets (zero 18-decimal wei fingerprint!)
+        uint256 quantizedOut = (rawTokensOut / 1 ether) * 1 ether;
+        if (quantizedOut == 0 || quantizedOut < minTokensOut) revert SlippageExceeded();
+        uint256 weiDust = rawTokensOut - quantizedOut;
+        if (weiDust > 0) {
+            reserveToken += weiDust; // Return tiny < 1-token dust cleanly to AMM LPs
+        }
+
+        // 1. Lock quantized tokens into PoodfunZkShieldedPool & capture exact actualReceived (Audit M-01)
+        token.safeApproveWithRetry(zkPool, quantizedOut);
+        uint256 tokenCommitment;
+        (tokenLeafIndex, tokenCommitment, tokensShielded) =
+            IPoodfunZkPoolHook(zkPool).shieldTokens(token, tokenSecretHash, quantizedOut);
+
+        // 2. Sync Vault BEFORE sending this trade's tax, then route 85% directly into recordZkBuyReward
+        IPoodfunVaultZkHook(vault).sync();
+        uint256 toVault = (taxQuote * VAULT_SHARE_BPS) / BPS;
+        uint256 toComm = commissionReceiver != address(0) ? (taxQuote * COMMISSION_SHARE_BPS) / BPS : 0;
+        uint256 toBurn = taxQuote - toVault - toComm;
+
+        uint256 rewardCommitment;
+        if (quoteToken == address(0)) {
+            (rewardLeafIndex, rewardCommitment, rewardShares) =
+                IPoodfunVaultZkHook(vault).recordZkBuyReward{value: toVault}(rewardSecretHash, quoteIn);
+        } else {
+            if (toVault > 0) quoteToken.safeTransfer(vault, toVault);
+            (rewardLeafIndex, rewardCommitment, rewardShares) =
+                IPoodfunVaultZkHook(vault).recordZkBuyReward(rewardSecretHash, quoteIn);
+        }
+
+        _dispatchCommAndBurn(toComm, toBurn);
+        zkBuyCount += 1;
+
+        emit ZkShieldedBuy(
+            tokenLeafIndex, rewardLeafIndex, tokenCommitment, rewardCommitment, quoteIn, tokensShielded, rewardShares
+        );
+        emit PoolSwap(msg.sender, true, quoteIn, tokensShielded, taxQuote, reserveToken, reserveQuote);
     }
 
-    function _swapBuy(uint256 quoteIn, uint256 minTokensOut, address recipient) internal returns (uint256 tokensOut) {
-        if (quoteIn == 0) revert ZeroAmount();
+    function _executeBuyMath(uint256 quoteIn, uint256 minTokensOut)
+        internal
+        returns (uint256 tokensOut, uint256 taxQuote)
+    {
+        if (quoteIn < MIN_TRADE_QUOTE) revert ZeroAmount();
         if (quoteToken == address(0)) {
             if (msg.value != quoteIn) revert InvalidValue();
         } else {
@@ -162,7 +256,8 @@ contract PoodfunV2AmmPool is ReentrancyGuard {
             if (IERC20(quoteToken).balanceOf(address(this)) - qBefore != quoteIn) revert InvalidValue();
         }
 
-        uint256 taxQuote = (quoteIn * TAX_BPS) / BPS;
+        // Audit C-02/M-08: Round tax UP so zero-tax dust swaps are impossible
+        taxQuote = PoodfunGhostMath.mulDivUp(quoteIn, TAX_BPS, BPS);
         uint256 netQuoteIn = quoteIn - taxQuote;
 
         tokensOut = (netQuoteIn * reserveToken) / (reserveQuote + netQuoteIn);
@@ -172,11 +267,6 @@ contract PoodfunV2AmmPool is ReentrancyGuard {
         reserveToken -= tokensOut;
         totalVolumeQuote += quoteIn;
         tradeCount += 1;
-
-        _dispatchTax(taxQuote);
-        token.safeTransfer(recipient, tokensOut);
-
-        emit PoolSwap(msg.sender, true, quoteIn, tokensOut, taxQuote, reserveToken, reserveQuote);
     }
 
     function swapSell(uint256 tokensIn, uint256 minQuoteOut) external nonReentrant returns (uint256 quoteOut) {
@@ -186,7 +276,8 @@ contract PoodfunV2AmmPool is ReentrancyGuard {
         if (IERC20(token).balanceOf(address(this)) - tBefore != tokensIn) revert InvalidValue();
 
         uint256 grossQuoteOut = (tokensIn * reserveQuote) / (reserveToken + tokensIn);
-        uint256 taxQuote = (grossQuoteOut * TAX_BPS) / BPS;
+        if (grossQuoteOut < MIN_TRADE_QUOTE) revert ZeroAmount();
+        uint256 taxQuote = PoodfunGhostMath.mulDivUp(grossQuoteOut, TAX_BPS, BPS);
         quoteOut = grossQuoteOut - taxQuote;
         if (quoteOut == 0 || quoteOut < minQuoteOut || grossQuoteOut >= reserveQuote) revert SlippageExceeded();
 
@@ -195,7 +286,6 @@ contract PoodfunV2AmmPool is ReentrancyGuard {
         totalVolumeQuote += grossQuoteOut;
         tradeCount += 1;
 
-        // Dispatch tax BEFORE user payout (strict CEI)
         _dispatchTax(taxQuote);
         _sendQuote(msg.sender, quoteOut);
 
@@ -210,17 +300,24 @@ contract PoodfunV2AmmPool is ReentrancyGuard {
 
         if (toVault > 0) {
             _sendQuote(vault, toVault);
-            if (quoteToken != address(0)) {
-                (bool ok,) = vault.call{value: 0}("");
-                ok;
-            }
+            IPoodfunVaultZkHook(vault).sync();
         }
+        _dispatchCommAndBurn(toComm, toBurn);
+    }
+
+    function _dispatchCommAndBurn(uint256 toComm, uint256 toBurn) internal {
         if (toComm > 0) {
             if (quoteToken == address(0)) {
                 (bool ok,) = commissionReceiver.call{value: toComm}("");
                 if (!ok) toBurn += toComm;
             } else {
-                quoteToken.safeTransfer(commissionReceiver, toComm);
+                // Audit M-03: Guard ERC-20 commission transfer so a rejecting receiver cannot brick swaps
+                (bool ok, bytes memory ret) = quoteToken.call(
+                    abi.encodeWithSelector(IERC20.transfer.selector, commissionReceiver, toComm)
+                );
+                if (!ok || (ret.length > 0 && !abi.decode(ret, (bool)))) {
+                    toBurn += toComm;
+                }
             }
         }
         if (toBurn > 0) _sendQuote(DEAD, toBurn);
@@ -245,14 +342,14 @@ interface IPoodfunLauncherInstant {
     function contributeShielded(bytes32[] calldata noteCommitments, uint256[] calldata trancheAmounts) external payable;
 }
 
-/// @title PoodfunTestnetPortal
-/// @notice Full Flap-compatible `IPortal` interactive BSC Testnet Hub executing the exact same
-///         `PoodfunGhostLauncher` & `PoodfunGhostVault` contracts across Native BNB, USDT, USD1 & Tokenized Stocks.
+/// @title PoodfunTestnetPortal (v3.1.0 — Audit-Hardened Groth16 ZK-SNARK)
+/// @notice Full Flap-compatible `IPortal` interactive BSC Testnet Hub for Poodfun v3.1.
 contract PoodfunTestnetPortal is ReentrancyGuard {
     using SafeTransferLib for address;
 
     uint256 public constant SALT_LOCK_FEE = 0.0001 ether;
     address public immutable admin;
+    address public immutable zkPool;
 
     mapping(bytes32 => address) public saltLocker;
     mapping(address => LauncherRecord) internal _launchers;
@@ -274,8 +371,10 @@ contract PoodfunTestnetPortal is ReentrancyGuard {
         address quoteToken
     );
 
-    constructor(address) {
+    constructor(address, address zkPool_) {
+        require(zkPool_ != address(0), "ZERO_ZK_POOL");
         admin = msg.sender;
+        zkPool = zkPool_;
     }
 
     function setLauncherFactoryEnabled(address factory, bool enabled) external {
@@ -304,15 +403,13 @@ contract PoodfunTestnetPortal is ReentrancyGuard {
         emit FlapNewLauncherCreated(launcher, launcherFactory, msg.sender);
     }
 
-    /// @notice 1-Click Instant Shielded Launch: deploys the Flap-compliant launcher, seeds 100% initial LP
-    ///         as uniform EIP-712 Ghost Bearer Notes, mints 1B supply (80% instant V2 Pool LP burned + 20% TokenDock),
-    ///         and opens live V2 trading in a SINGLE transaction!
+    /// @notice Audit M-07: Reentrancy-hardened atomic 1-click launch
     function instantLaunchCoin(
         address launcherFactory,
         bytes calldata data,
         bytes32[] calldata noteCommitments,
         uint256[] calldata trancheAmounts
-    ) external payable returns (address launcher, address token, address pool, address vault) {
+    ) external payable nonReentrant returns (address launcher, address token, address pool, address vault) {
         require(enabledLauncherFactory[launcherFactory], "FACTORY_NOT_ENABLED");
         require(msg.value >= SALT_LOCK_FEE, "BAD_SALT_FEE");
 
@@ -333,7 +430,7 @@ contract PoodfunTestnetPortal is ReentrancyGuard {
             uint256 qBefore = IERC20(qToken).balanceOf(address(this));
             qToken.safeTransferFrom(msg.sender, address(this), target);
             require(IERC20(qToken).balanceOf(address(this)) - qBefore == target, "QUOTE_PULL_MISMATCH");
-            qToken.safeApprove(launcher, target);
+            qToken.safeApproveWithRetry(launcher, target);
             l.contributeShielded(noteCommitments, trancheAmounts);
             require(IERC20(qToken).allowance(address(this), launcher) == 0, "ALLOWANCE_LEFTOVER");
         }
@@ -354,7 +451,9 @@ contract PoodfunTestnetPortal is ReentrancyGuard {
         IPortalTypes.CreateTaxTokenParams calldata p,
         Distribution calldata distribution,
         IPortalTypes.CreatorBuyParams calldata
-    ) external payable nonReentrant returns (address token, address pool) {
+    ) external payable returns (address token, address pool) {
+        // Audit M-07: Only registered launchers created via an enabled factory may launch!
+        require(_launchers[msg.sender].launcherFactory != address(0), "UNREGISTERED_LAUNCHER");
         require(!launcherAlreadyLaunched[msg.sender], "ALREADY_LAUNCHED");
         require(saltLocker[p.salt] == msg.sender, "SALT_NOT_LOCKED_BY_CALLER");
         require(p.poolToken + distribution.amount == p.totalSupply, "SUPPLY_MISMATCH");
@@ -364,14 +463,16 @@ contract PoodfunTestnetPortal is ReentrancyGuard {
         token = address(tok);
 
         address vaultFactoryAddr;
+        uint256 totalFeeBps;
         for (uint256 i; i < p.feeConfigs.length; ++i) {
+            totalFeeBps += p.feeConfigs[i].bps;
             if (p.feeConfigs[i].feeType == IPortalTypes.FeeSlotType.VAULT) {
                 IPortalTypes.FeeConfigVault memory fv = abi.decode(p.feeConfigs[i].configData, (IPortalTypes.FeeConfigVault));
                 vaultFactoryAddr = fv.vaultFactory;
-                break;
             }
         }
         require(vaultFactoryAddr != address(0), "MISSING_VAULT");
+        require(totalFeeBps == 10_000, "FEE_BPS_SUM_MISMATCH");
 
         bytes memory launchParams = abi.encode(p, distribution);
         address vaultAddr = IDirectLaunchVaultFactory(vaultFactoryAddr).newVault(
@@ -381,23 +482,25 @@ contract PoodfunTestnetPortal is ReentrancyGuard {
         tokenVaultFactory[token] = vaultFactoryAddr;
 
         if (distribution.target == DistributionTarget.VAULT && distribution.amount > 0) {
-            token.safeApprove(vaultAddr, distribution.amount);
+            token.safeApproveWithRetry(vaultAddr, distribution.amount);
             IStrategy(vaultAddr).initializeDistribution(token, distribution.amount, distribution.configData, p.salt);
             require(IERC20(token).allowance(address(this), vaultAddr) == 0, "ALLOWANCE_NOT_CONSUMED");
         }
 
-        PoodfunV2AmmPool amm = new PoodfunV2AmmPool(token, p.quoteToken, vaultAddr, p.commissionReceiver);
+        PoodfunV2AmmPool amm = new PoodfunV2AmmPool(token, p.quoteToken, vaultAddr, p.commissionReceiver, zkPool);
         pool = address(amm);
         tokenPool[token] = pool;
 
-        token.safeApprove(pool, p.poolToken);
+        token.safeApproveWithRetry(pool, p.poolToken);
         if (p.quoteToken == address(0)) {
             require(msg.value == p.poolQuote, "NATIVE_QUOTE_MISMATCH");
             amm.seed{value: p.poolQuote}(p.poolToken, p.poolQuote);
         } else {
             require(msg.value == 0, "UNEXPECTED_NATIVE");
+            uint256 qBefore = IERC20(p.quoteToken).balanceOf(address(this));
             p.quoteToken.safeTransferFrom(msg.sender, address(this), p.poolQuote);
-            p.quoteToken.safeApprove(pool, p.poolQuote);
+            require(IERC20(p.quoteToken).balanceOf(address(this)) - qBefore == p.poolQuote, "QUOTE_SEED_MISMATCH");
+            p.quoteToken.safeApproveWithRetry(pool, p.poolQuote);
             amm.seed(p.poolToken, p.poolQuote);
         }
 

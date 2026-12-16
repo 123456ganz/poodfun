@@ -21,6 +21,7 @@ export default defineConfig({
         '!/_next/static/*',
         '!/*/_next/static/*',
         '!/tokens/*',
+        '!/zk/*',
         '!/poodfun-logo*.png',
         '!/favicon.png',
         '!/favicon.ico',

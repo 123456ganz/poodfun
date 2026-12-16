@@ -11,18 +11,23 @@ import {VaultDataSchema, FieldDescriptor, FactoryPolicy} from "src/flap/IVaultSc
 import {PoodfunGhostVault, IPoodfunLauncherView} from "./PoodfunGhostVault.sol";
 import {PoodfunGhostMath} from "./PoodfunGhostMath.sol";
 
-/// @title PoodfunGhostVaultFactory
+interface IPoodfunZkPoolRegistry {
+    function registerLaunch(address token, address vault) external;
+}
+
+/// @title PoodfunGhostVaultFactory (v3.1.0 — Audit-Hardened Groth16 ZK-SNARK)
 /// @notice Hardened Canonical Flap Pool Launch Vault Factory (`"pl-v1"`).
-///         Supports Native BNB + all 18-decimal ERC-20 & Tokenized Stock pairs (`USDT`, `USD1`, `TSLAon`, `NVDAon`, `AAPLon`).
+///         Supports Native BNB + all 18-decimal ERC-20 & Ondo Tokenized Stock pairs (`USDT`, `USD1`, `TSLAon`, `NVDAon`, `AAPLon`).
 contract PoodfunGhostVaultFactory is DirectLaunchVaultFactoryBase {
     address public immutable beacon;
     address public immutable launcherFactory;
     address public immutable hubOverride;
     address public immutable guardianOverride;
     address public immutable dockOverride;
+    address public immutable zkPool;
 
-    uint16 public constant VAULT_SLOT_BPS = 8000;
-    uint16 public constant BURN_SLOT_BPS = 2000;
+    uint16 public constant VAULT_SLOT_BPS = 8500;
+    uint16 public constant BURN_SLOT_BPS = 1500;
 
     error NotFromLauncherFactory(address launcher);
     error VaultDataLauncherMismatch(address expected, address got);
@@ -40,13 +45,15 @@ contract PoodfunGhostVaultFactory is DirectLaunchVaultFactoryBase {
         address launcherFactory_,
         address hubOverride_,
         address guardianOverride_,
-        address dockOverride_
+        address dockOverride_,
+        address zkPool_
     ) {
-        if (launcherFactory_ == address(0)) revert ZeroAddress();
+        if (launcherFactory_ == address(0) || zkPool_ == address(0)) revert ZeroAddress();
         launcherFactory = launcherFactory_;
         hubOverride = hubOverride_;
         guardianOverride = guardianOverride_;
         dockOverride = dockOverride_;
+        zkPool = zkPool_;
         beacon = address(new UpgradeableBeacon(address(this), address(new PoodfunGhostVault())));
     }
 
@@ -111,8 +118,12 @@ contract PoodfunGhostVaultFactory is DirectLaunchVaultFactoryBase {
             uint32(epochDur),
             hubOverride,
             guardianOverride,
-            dockOverride
+            dockOverride,
+            zkPool
         );
+
+        // Audit H-01: Register newly launched token & vault on PoodfunZkShieldedPool (anti-spam allowlist!)
+        IPoodfunZkPoolRegistry(zkPool).registerLaunch(token, vault);
 
         emit PoodfunVaultCreated(vault, token, creator, p.quoteToken);
     }
@@ -132,7 +143,6 @@ contract PoodfunGhostVaultFactory is DirectLaunchVaultFactoryBase {
         }
     }
 
-    /// @notice Supports Native BNB (`address(0)`) AND standard 18-decimal ERC-20 / Tokenized Stock pairs.
     function isQuoteTokenSupported(address quoteToken) public view override returns (bool) {
         if (quoteToken == address(0)) return true;
         if (quoteToken.code.length == 0) return false;
@@ -145,10 +155,10 @@ contract PoodfunGhostVaultFactory is DirectLaunchVaultFactoryBase {
 
     function vaultDataSchema() public pure override returns (VaultDataSchema memory schema) {
         schema.description =
-            "PoodfunGhostVault: Universal Native + 18-dec ERC-20/Stock quote EIP-712 tax-yield & <=2% V2 pool-depth anti-dump TokenDock vesting vault across all 800M reserved supply.";
+            "PoodfunGhostVault v3 (Groth16 ZK-SNARK): Clean 2.0% tax & unlinkable ZK Trader Rewards (Poseidon Merkle + Nullifier + partial change-note), Creator Private Notes, and <=2%/24h anti-dump guard.";
         schema.fields = new FieldDescriptor[](4);
         schema.fields[0] = FieldDescriptor("launcher", "address", "Launching PoodfunGhostLauncher", 0);
-        schema.fields[1] = FieldDescriptor("platformTreasury", "address", "Platform 5% fee recipient", 0);
+        schema.fields[1] = FieldDescriptor("platformTreasury", "address", "Platform 10% vault fee recipient", 0);
         schema.fields[2] = FieldDescriptor("vestingDuration", "uint256", "Linear vesting horizon (seconds)", 0);
         schema.fields[3] = FieldDescriptor("epochDuration", "uint256", "Liquidity-guard epoch duration (seconds)", 0);
     }
@@ -164,14 +174,14 @@ contract PoodfunGhostVaultFactory is DirectLaunchVaultFactoryBase {
         policies[1] = FactoryPolicy({
             target: "reserveBps",
             operator: "eq",
-            value: abi.encode(uint256(8000)),
-            description: "80% supply custodied in Flap TokenDockRouter (<=2%/24h guarded); 20% seeded into V2 Pool."
+            value: abi.encode(uint256(2000)),
+            description: "80% instant V2 Pool (LP burned); 20% custodied in Flap TokenDock (15% ZK/Direct Trader Rewards + 5% Creator) guarded <=2%/24h."
         });
         policies[2] = FactoryPolicy({
             target: "vaultSlotBps",
             operator: "eq",
             value: abi.encode(uint256(VAULT_SLOT_BPS)),
-            description: "All-in-one automatic fee: 80% Vault + 20% Burn."
+            description: "Clean 2.0% all-in-one tax: 85% Vault + 15% Deflation/Flap slot (Testnet AMM: 10% Burn + 5% Flap)."
         });
     }
 

@@ -3,10 +3,37 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
 export const TOTAL_SUPPLY = parseEther('1000000000'); // 1B
 export const POOL_TOKEN = parseEther('800000000'); // 800M (80% instant public float in V2 Pool, LP burned)
-export const RESERVE_TOKEN = parseEther('200000000'); // 200M (20% guarded in TokenDock)
-export const CURVE_DONOR_TOKENS = parseEther('100000000'); // 100M (10% Ghost LP Angels / Seeders)
-export const VIRTUAL_Y0 = parseEther('140000000'); // 140M
-export const VIRTUAL_Y_END = parseEther('40000000'); // 40M
+export const RESERVE_TOKEN = parseEther('200000000'); // 200M (20% guarded in Flap TokenDock)
+export const TRADER_REWARD_TOKENS = parseEther('150000000'); // 150M (15% Direct & Private Trader Rewards)
+export const CREATOR_TOKENS = parseEther('50000000'); // 50M (5% Creator Private Vesting)
+export const CURVE_DONOR_TOKENS = CREATOR_TOKENS;
+export const VIRTUAL_Y0 = parseEther('140000000');
+export const VIRTUAL_Y_END = parseEther('40000000');
+
+export interface StoredShieldedBuyNote {
+  id: string; // `${pool.toLowerCase()}:${buyNoteId}`
+  buyNoteId: number;
+  rewardNoteId: number;
+  pool: Address;
+  vault: Address;
+  token: Address;
+  tokenName: string;
+  tokenSymbol: string;
+  quoteSymbol: string;
+  quoteInWei: string;
+  tokensLockedWei: string;
+  buyCommitment: Hex;
+  buySalt: Hex;
+  buySignerPrivateKey: Hex;
+  buySignerAddress: Address;
+  rewardCommitment: Hex;
+  rewardSalt: Hex;
+  rewardSignerPrivateKey: Hex;
+  rewardSignerAddress: Address;
+  txHash: Hex;
+  createdAt: number;
+  claimedTokens?: boolean;
+}
 
 export interface StoredStealthPosition {
   id: string;
@@ -41,8 +68,48 @@ export interface StoredGhostNote {
   refunded?: boolean;
 }
 
-const STORAGE_KEY = 'poodfun_ghost_notes_v1';
-const STEALTH_POS_KEY = 'poodfun_stealth_positions_v1';
+const STORAGE_KEY = 'poodfun_ghost_notes_v3';
+const STEALTH_POS_KEY = 'poodfun_stealth_positions_v2';
+const SHIELDED_BUY_KEY = 'poodfun_shielded_buys_v2';
+
+export function loadShieldedBuyNotes(): StoredShieldedBuyNote[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(SHIELDED_BUY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (n) =>
+        n &&
+        typeof n.id === 'string' &&
+        typeof n.buyNoteId === 'number' &&
+        typeof n.pool === 'string' &&
+        isAddress(n.pool) &&
+        typeof n.buySignerPrivateKey === 'string' &&
+        isHex(n.buySignerPrivateKey)
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveShieldedBuyNotes(notes: StoredShieldedBuyNote[]): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    window.localStorage.setItem(SHIELDED_BUY_KEY, JSON.stringify(notes));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function addShieldedBuyNote(note: StoredShieldedBuyNote): StoredShieldedBuyNote[] {
+  const existing = loadShieldedBuyNotes();
+  const next = [note, ...existing.filter((x) => x.id !== note.id)].slice(0, 100);
+  saveShieldedBuyNotes(next);
+  return next;
+}
 
 export function loadStealthPositions(): StoredStealthPosition[] {
   if (typeof window === 'undefined') return [];
@@ -168,18 +235,14 @@ export function previewCurveTokensLocal(
   targetRaise: bigint,
   alreadyAllocated: bigint
 ): bigint {
-  if (amount <= 0n || targetRaise <= 0n || alreadyAllocated >= CURVE_DONOR_TOKENS) return 0n;
+  // Matches PoodfunGhostLauncher.sol linear pro-rata 50M Creator allocation (Audit MEDIUM-6)
+  if (amount <= 0n || targetRaise <= 0n || alreadyAllocated >= CREATOR_TOKENS) return 0n;
   const raisedAfter = raisedBefore + amount;
   if (raisedAfter >= targetRaise) {
-    return CURVE_DONOR_TOKENS - alreadyAllocated;
+    return CREATOR_TOKENS - alreadyAllocated;
   }
-  const yBefore = virtualTokenReserveAt(raisedBefore, targetRaise);
-  const yAfter = virtualTokenReserveAt(raisedAfter, targetRaise);
-  let out = yBefore > yAfter ? yBefore - yAfter : 0n;
-  if (alreadyAllocated + out > CURVE_DONOR_TOKENS) {
-    out = CURVE_DONOR_TOKENS - alreadyAllocated;
-  }
-  return out;
+  const out = (CREATOR_TOKENS * amount) / targetRaise;
+  return alreadyAllocated + out > CREATOR_TOKENS ? CREATOR_TOKENS - alreadyAllocated : out;
 }
 
 /**
@@ -199,7 +262,7 @@ export async function signStealthClaimTicket(params: {
   return account.signTypedData({
     domain: {
       name: 'PoodfunGhostVault',
-      version: '1',
+      version: '3',
       chainId: params.chainId,
       verifyingContract: params.vault,
     },
@@ -238,7 +301,7 @@ export async function signStealthSplitTicket(params: {
   return account.signTypedData({
     domain: {
       name: 'PoodfunGhostVault',
-      version: '1',
+      version: '3',
       chainId: params.chainId,
       verifyingContract: params.vault,
     },
@@ -259,6 +322,79 @@ export async function signStealthSplitTicket(params: {
       splitBpsA: params.splitBpsA,
       newCommitmentA: params.newCommitmentA,
       newCommitmentB: params.newCommitmentB,
+      deadline: params.deadline,
+    },
+  });
+}
+
+export async function signShieldedBuyClaimTicket(params: {
+  signerPrivateKey: Hex;
+  pool: Address;
+  chainId: number;
+  buyNoteId: number;
+  recipient: Address;
+  maxRelayerFeeBps: number;
+  deadline: bigint;
+}): Promise<Hex> {
+  const account = privateKeyToAccount(params.signerPrivateKey);
+  return account.signTypedData({
+    domain: {
+      name: 'PoodfunV2AmmPool',
+      version: '2',
+      chainId: params.chainId,
+      verifyingContract: params.pool,
+    },
+    types: {
+      PoodfunShieldedBuyClaim: [
+        { name: 'buyNoteId', type: 'uint256' },
+        { name: 'recipient', type: 'address' },
+        { name: 'maxRelayerFeeBps', type: 'uint16' },
+        { name: 'deadline', type: 'uint256' },
+      ],
+    },
+    primaryType: 'PoodfunShieldedBuyClaim',
+    message: {
+      buyNoteId: BigInt(params.buyNoteId),
+      recipient: params.recipient,
+      maxRelayerFeeBps: params.maxRelayerFeeBps,
+      deadline: params.deadline,
+    },
+  });
+}
+
+export async function signPrivateTraderRewardTicket(params: {
+  signerPrivateKey: Hex;
+  vault: Address;
+  chainId: number;
+  rewardNoteId: number;
+  nonce: bigint;
+  recipient: Address;
+  maxRelayerFeeBps: number;
+  deadline: bigint;
+}): Promise<Hex> {
+  const account = privateKeyToAccount(params.signerPrivateKey);
+  return account.signTypedData({
+    domain: {
+      name: 'PoodfunGhostVault',
+      version: '2',
+      chainId: params.chainId,
+      verifyingContract: params.vault,
+    },
+    types: {
+      PoodfunTraderClaim: [
+        { name: 'rewardNoteId', type: 'uint256' },
+        { name: 'nonce', type: 'uint256' },
+        { name: 'recipient', type: 'address' },
+        { name: 'maxRelayerFeeBps', type: 'uint16' },
+        { name: 'deadline', type: 'uint256' },
+      ],
+    },
+    primaryType: 'PoodfunTraderClaim',
+    message: {
+      rewardNoteId: BigInt(params.rewardNoteId),
+      nonce: params.nonce,
+      recipient: params.recipient,
+      maxRelayerFeeBps: params.maxRelayerFeeBps,
       deadline: params.deadline,
     },
   });

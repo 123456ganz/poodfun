@@ -1,33 +1,37 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Coins, Compass, FileCode2, Github, KeyRound, Plus, Terminal, Wallet } from 'lucide-react';
+import { BarChart3, BookOpen, Coins, Compass, Gift, Github, Plus, Wallet } from 'lucide-react';
 import type { Address } from 'viem';
 import {
   fetchAllLaunches,
   fetchUserBalances,
   getConnectedWalletClient,
   getInjectedProvider,
+  loadCachedLaunches,
+  saveCachedLaunches,
   shortAddr,
   type LaunchSnapshot,
 } from '@/lib/chain';
 import { loadStoredNotes, type StoredGhostNote } from '@/lib/poodfunCrypto';
+import { ZK_NOTES_STORAGE_KEY, ZK_NOTES_UPDATED_EVENT, loadStoredZkNotes } from '@/lib/zkProver';
 import { toUserNotice, type UserNotice } from '@/lib/friendlyErrors';
 import { NoticeBanner } from './NoticeBanner';
 import { FaucetModal } from './FaucetModal';
 import { ExploreView } from './ExploreView';
 import { TerminalView } from './TerminalView';
-import { GhostVaultView } from './GhostVaultView';
+import { RevenueView } from './RevenueView';
+import { RewardsView } from './RewardsView';
 import { CreateLaunchView } from './CreateLaunchView';
-import { FlapSpecView } from './FlapSpecView';
+import { DocsView } from './DocsView';
 
-type TabKey = 'explore' | 'terminal' | 'vault' | 'create' | 'spec';
+type TabKey = 'explore' | 'terminal' | 'revenue' | 'rewards' | 'create' | 'docs';
 
 const NAV_ITEMS: { key: TabKey; label: string; icon: React.ReactNode }[] = [
   { key: 'explore', label: 'Discover', icon: <Compass className="h-3.5 w-3.5" /> },
-  { key: 'terminal', label: 'Terminal', icon: <Terminal className="h-3.5 w-3.5" /> },
-  { key: 'vault', label: 'Ghost Vault', icon: <KeyRound className="h-3.5 w-3.5" /> },
-  { key: 'spec', label: 'Flap Spec', icon: <FileCode2 className="h-3.5 w-3.5" /> },
+  { key: 'revenue', label: 'Revenue', icon: <BarChart3 className="h-3.5 w-3.5" /> },
+  { key: 'rewards', label: 'Rewards', icon: <Gift className="h-3.5 w-3.5" /> },
+  { key: 'docs', label: 'Docs', icon: <BookOpen className="h-3.5 w-3.5" /> },
 ];
 
 export function PoodfunApp() {
@@ -39,6 +43,7 @@ export function PoodfunApp() {
   const accountRef = useRef<Address | null>(null);
   const [balances, setBalances] = useState<Record<string, bigint>>({});
   const [notes, setNotes] = useState<StoredGhostNote[]>([]);
+  const [privateCount, setPrivateCount] = useState(0);
   const [faucetOpen, setFaucetOpen] = useState(false);
   const [notice, setNotice] = useState<UserNotice | null>(null);
 
@@ -47,6 +52,7 @@ export function PoodfunApp() {
     try {
       const list = await fetchAllLaunches();
       setLaunches(list);
+      saveCachedLaunches(list);
       setSelectedLauncher((prev) => prev || list[0]?.launcher || null);
     } catch (err) {
       setNotice(toUserNotice(err, 'Could not refresh BSC Testnet launches'));
@@ -78,15 +84,35 @@ export function PoodfunApp() {
   );
 
   const refreshAll = useCallback(async () => {
+    setPrivateCount(loadStoredZkNotes().filter((n) => !n.spent).length);
     await Promise.all([refreshLaunches(), refreshBalances(accountRef.current)]);
   }, [refreshLaunches, refreshBalances]);
 
   useEffect(() => {
     setNotes(loadStoredNotes());
+    setPrivateCount(loadStoredZkNotes().filter((n) => !n.spent).length);
+    const onStorageSync = (ev: Event) => {
+      if (ev instanceof StorageEvent && ev.key && ev.key !== ZK_NOTES_STORAGE_KEY && ev.key !== 'poodfun_ghost_notes_v3') return;
+      setNotes(loadStoredNotes());
+      setPrivateCount(loadStoredZkNotes().filter((n) => !n.spent).length);
+    };
+    window.addEventListener('storage', onStorageSync);
+    window.addEventListener(ZK_NOTES_UPDATED_EVENT, onStorageSync);
+    const cached = loadCachedLaunches();
+    if (cached.length > 0) {
+      setLaunches(cached);
+      setSelectedLauncher((prev) => prev || cached[0]?.launcher || null);
+      setLoading(false);
+    }
     refreshLaunches();
 
     const provider = getInjectedProvider();
-    if (!provider) return;
+    if (!provider) {
+      return () => {
+        window.removeEventListener('storage', onStorageSync);
+        window.removeEventListener(ZK_NOTES_UPDATED_EVENT, onStorageSync);
+      };
+    }
 
     provider
       .request({ method: 'eth_accounts' })
@@ -131,6 +157,8 @@ export function PoodfunApp() {
     provider.on?.('chainChanged', handleChainChanged);
 
     return () => {
+      window.removeEventListener('storage', onStorageSync);
+      window.removeEventListener(ZK_NOTES_UPDATED_EVENT, onStorageSync);
       provider.removeListener?.('accountsChanged', handleAccountsChanged);
       provider.removeListener?.('chainChanged', handleChainChanged);
     };
@@ -208,9 +236,9 @@ export function PoodfunApp() {
                   >
                     {item.icon}
                     {item.label}
-                    {item.key === 'vault' && notes.length > 0 && (
+                    {item.key === 'rewards' && notes.length + privateCount > 0 && (
                       <span className="rounded-full bg-[#34d399]/20 px-1.5 py-0.5 font-mono-num text-[10px] text-[#6ee7b7]">
-                        {notes.length}
+                        {notes.length + privateCount}
                       </span>
                     )}
                   </button>
@@ -284,9 +312,9 @@ export function PoodfunApp() {
               >
                 {item.icon}
                 {item.label}
-                {item.key === 'vault' && notes.length > 0 && (
+                {item.key === 'rewards' && notes.length + privateCount > 0 && (
                   <span className="rounded-full bg-[#34d399]/20 px-1.5 py-0.5 font-mono-num text-[10px] text-[#6ee7b7]">
-                    {notes.length}
+                    {notes.length + privateCount}
                   </span>
                 )}
               </button>
@@ -322,17 +350,31 @@ export function PoodfunApp() {
             onRefreshAll={refreshAll}
             onNotify={setNotice}
             onNotesUpdated={setNotes}
-            onOpenVault={() => switchTab('vault')}
+            onOpenVault={() => switchTab('rewards')}
           />
         )}
 
-        {tab === 'vault' && (
-          <GhostVaultView
+        {tab === 'revenue' && (
+          <RevenueView
+            launches={launches}
+            account={account}
+            onAccountSynced={syncAccount}
+            onSelectLaunch={handleSelectLaunch}
+            onOpenRewards={() => switchTab('rewards')}
+            onRefreshAll={refreshAll}
+            onNotify={setNotice}
+          />
+        )}
+
+        {tab === 'rewards' && (
+          <RewardsView
             notes={notes}
             launches={launches}
+            account={account}
             onAccountSynced={syncAccount}
             onNotesUpdated={setNotes}
             onRefreshLaunches={refreshAll}
+            onSelectLaunch={handleSelectLaunch}
             onNotify={setNotice}
           />
         )}
@@ -350,7 +392,7 @@ export function PoodfunApp() {
           />
         )}
 
-        {tab === 'spec' && <FlapSpecView />}
+        {tab === 'docs' && <DocsView />}
       </main>
 
       <footer className="border-t border-[#252a3b] py-5 mt-8">
@@ -362,8 +404,8 @@ export function PoodfunApp() {
           </div>
           <div className="flex items-center gap-4">
             <span className="font-mono-num text-[11px] text-[#34d399]">BNB Chain Testnet · Chain ID 97</span>
-            <button type="button" onClick={() => switchTab('spec')} className="hover:text-[#f5f7ff] transition-colors">
-              Flap Pool Launch Spec
+            <button type="button" onClick={() => switchTab('docs')} className="hover:text-[#f5f7ff] transition-colors">
+              Protocol Docs
             </button>
             <a
               href="https://github.com/123456ganz/poodfun"

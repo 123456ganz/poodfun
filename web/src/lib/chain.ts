@@ -14,15 +14,147 @@ import {
 } from 'viem';
 import { bscTestnet } from 'viem/chains';
 import deployedContracts from './deployedContracts.json';
-import { AMM_POOL_ABI, ERC20_FAUCET_ABI, LAUNCHER_ABI, TESTNET_PORTAL_ABI, TOKEN_DOCK_ABI, VAULT_ABI } from './abis';
+import { AMM_POOL_ABI, ERC20_FAUCET_ABI, LAUNCHER_ABI, TESTNET_PORTAL_ABI, TOKEN_DOCK_ABI, VAULT_ABI, ZK_POOL_ABI } from './abis';
 
 export const CHAIN_ID = 97;
 export const BSCSCAN_BASE = 'https://testnet.bscscan.com';
 export const SOURCIFY_BASE = 'https://sourcify.dev/#/lookup';
-export const MAX_SAFE_GAS = 8_000_000n;
-export const FALLBACK_SAFE_GAS = 6_000_000n;
+export const MAX_SAFE_GAS = 20_000_000n;
+export const FALLBACK_SAFE_GAS = 12_000_000n;
 
-export const DEPLOYED = deployedContracts;
+export const DEPLOYED = deployedContracts as typeof deployedContracts & {
+  zkPrivacy?: {
+    PoodfunPoseidonT3?: Address;
+    Groth16ShieldedClaimVerifier?: Address;
+    PoodfunZkShieldedPool?: Address;
+    treeDepth?: number;
+    circuit?: string;
+  };
+};
+
+export function getZkPoolAddress(): Address {
+  const addr = DEPLOYED.zkPrivacy?.PoodfunZkShieldedPool;
+  return isDeployedAddress(addr) ? addr : zeroAddress;
+}
+
+export async function fetchZkPoolLeaves(zkPoolAddress?: Address): Promise<bigint[]> {
+  const addr = zkPoolAddress && isDeployedAddress(zkPoolAddress) ? zkPoolAddress : getZkPoolAddress();
+  if (!isDeployedAddress(addr)) return [];
+  // Audit L-04: Pin single blockNumber across leafCount + batched getLeaves so multi-RPC fallback never desyncs!
+  const blockNumber = await publicClient.getBlockNumber();
+  const total = Number(
+    await publicClient.readContract({
+      address: addr,
+      abi: ZK_POOL_ABI,
+      functionName: 'leafCount',
+      blockNumber,
+    })
+  );
+  if (total === 0) return [];
+  const batchSize = 512;
+  const offsets: number[] = [];
+  for (let start = 0; start < total; start += batchSize) offsets.push(start);
+  const chunks = await Promise.all(
+    offsets.map((start) =>
+      publicClient.readContract({
+        address: addr,
+        abi: ZK_POOL_ABI,
+        functionName: 'getLeaves',
+        args: [BigInt(start), BigInt(Math.min(batchSize, total - start))],
+        blockNumber,
+      })
+    )
+  );
+  const leaves: bigint[] = [];
+  for (const chunk of chunks) {
+    for (const item of chunk) leaves.push(BigInt(item));
+  }
+  return leaves;
+}
+
+const SHIELDED_TOKENS_CLAIMED_EVENT = {
+  type: 'event' as const,
+  name: 'ShieldedTokensClaimed' as const,
+  inputs: [
+    { indexed: true, name: 'token', type: 'address' as const },
+    { indexed: true, name: 'nullifierHash', type: 'uint256' as const },
+    { indexed: true, name: 'recipient', type: 'address' as const },
+    { indexed: false, name: 'tokensPaid', type: 'uint256' as const },
+    { indexed: false, name: 'relayerFee', type: 'uint256' as const },
+    { indexed: false, name: 'changeCommitment', type: 'uint256' as const },
+    { indexed: false, name: 'changeLeafIndex', type: 'uint32' as const },
+  ],
+};
+
+const REWARD_PROOF_CONSUMED_EVENT = {
+  type: 'event' as const,
+  name: 'RewardProofConsumed' as const,
+  inputs: [
+    { indexed: true, name: 'vault', type: 'address' as const },
+    { indexed: true, name: 'nullifierHash', type: 'uint256' as const },
+    { indexed: true, name: 'recipient', type: 'address' as const },
+    { indexed: false, name: 'withdrawShares', type: 'uint256' as const },
+    { indexed: false, name: 'changeCommitment', type: 'uint256' as const },
+    { indexed: false, name: 'changeLeafIndex', type: 'uint32' as const },
+  ],
+};
+
+/**
+ * Audit M-02: Fetch spent nullifier hashes from public ZK Pool claim logs so browsers check spent status
+ * 100% LOCALLY — NEVER sending unspent user nullifierHashes over the wire to untrusted RPC providers!
+ */
+export async function fetchSpentZkNullifiers(zkPoolAddress?: Address): Promise<Set<string>> {
+  const addr = zkPoolAddress && isDeployedAddress(zkPoolAddress) ? zkPoolAddress : getZkPoolAddress();
+  const spent = new Set<string>();
+  if (!isDeployedAddress(addr)) return spent;
+  try {
+    const latest = await publicClient.getBlockNumber();
+    const chunkSize = 4_500n;
+    const chunks = 8;
+    const ranges: Array<{ fromBlock: bigint; toBlock: bigint }> = [];
+    for (let i = 0; i < chunks; i++) {
+      const toBlock = latest - BigInt(i) * chunkSize;
+      if (toBlock <= 0n) break;
+      const fromBlock = toBlock > chunkSize ? toBlock - chunkSize + 1n : 0n;
+      ranges.push({ fromBlock, toBlock });
+      if (fromBlock === 0n) break;
+    }
+    const allLogs = await Promise.all(
+      ranges.flatMap(({ fromBlock, toBlock }) => [
+        publicClient
+          .getLogs({ address: addr, event: SHIELDED_TOKENS_CLAIMED_EVENT, fromBlock, toBlock })
+          .catch(() => []),
+        publicClient
+          .getLogs({ address: addr, event: REWARD_PROOF_CONSUMED_EVENT, fromBlock, toBlock })
+          .catch(() => []),
+      ])
+    );
+    for (const part of allLogs) {
+      for (const l of part as unknown as Array<{ args?: { nullifierHash?: bigint } }>) {
+        if (l.args?.nullifierHash !== undefined) {
+          spent.add(l.args.nullifierHash.toString());
+        }
+      }
+    }
+  } catch {
+    // ignore log scan failure
+  }
+  return spent;
+}
+
+export async function fetchGlobalZkAnonymitySet(zkPoolAddress?: Address): Promise<{ leafCount: number; latestRoot: bigint }> {
+  const addr = zkPoolAddress && isDeployedAddress(zkPoolAddress) ? zkPoolAddress : getZkPoolAddress();
+  if (!isDeployedAddress(addr)) return { leafCount: 0, latestRoot: 0n };
+  try {
+    const [count, root] = await Promise.all([
+      publicClient.readContract({ address: addr, abi: ZK_POOL_ABI, functionName: 'leafCount' }),
+      publicClient.readContract({ address: addr, abi: ZK_POOL_ABI, functionName: 'latestRoot' }),
+    ]);
+    return { leafCount: Number(count), latestRoot: BigInt(root) };
+  } catch {
+    return { leafCount: 0, latestRoot: 0n };
+  }
+}
 
 export interface QuoteTokenInfo {
   address: Address;
@@ -230,7 +362,7 @@ export interface LaunchSnapshot {
   quoteInfo: QuoteTokenInfo;
   targetRaise: bigint;
   raised: bigint;
-  totalCurveTokensAllocated: bigint;
+  totalCreatorTokensAllocated: bigint;
   saleDeadline: bigint;
   vestingDuration: number;
   epochDuration: number;
@@ -241,25 +373,31 @@ export interface LaunchSnapshot {
   noteCount: number;
   launcherDescription: string;
   notes: OnChainNoteSummary[];
-  // Live V2 Pool & Vault metrics
+  // Live V2 Pool & Vault metrics (Clean v2.0.0)
   reserveToken: bigint;
   reserveQuote: bigint;
   totalVolumeQuote: bigint;
   tradeCount: number;
   spotPriceQuotePerToken: bigint;
+  shieldedBuyNoteCount: number;
+  zkBuyCount: number;
+  tokenNoteCount: number;
+  shieldedTokenBalance: bigint;
+  zkRewardQuoteBucket: bigint;
+  totalZkRewardShares: bigint;
   dockBalance: bigint;
   platformTreasury: Address;
   launchedAt: number;
-  angelRecoupCap: bigint;
   totalRevenue: bigint;
-  angelPoolAccrued: bigint;
   creatorRevenueAccrued: bigint;
-  communityRevenueAccrued: bigint;
+  traderRevenueAccrued: bigint;
   platformRevenueAccrued: bigint;
-  creatorRevenueClaimed: bigint;
-  communityRevenueClaimed: bigint;
   platformRevenueClaimed: bigint;
-  isPhase2AutoSunset: boolean;
+  totalRewardWeight: bigint;
+  totalTraderQuoteClaimed: bigint;
+  totalTraderTokensClaimed: bigint;
+  totalCreatorTokensClaimed: bigint;
+  privateRewardNoteCount: number;
   effectivePoolReserve: bigint;
   epochGlobalCap: bigint;
   epochUsed: bigint;
@@ -338,6 +476,32 @@ function parseMeta(
   }
 }
 
+const LAUNCHES_CACHE_KEY = 'poodfun_launches_cache_v3';
+
+export function saveCachedLaunches(list: LaunchSnapshot[]) {
+  if (typeof window === 'undefined' || list.length === 0) return;
+  try {
+    const json = JSON.stringify(list, (_k, v) => (typeof v === 'bigint' ? { __bi: v.toString() } : v));
+    sessionStorage.setItem(LAUNCHES_CACHE_KEY, json);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function loadCachedLaunches(): LaunchSnapshot[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = sessionStorage.getItem(LAUNCHES_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw, (_k, v) =>
+      v && typeof v === 'object' && '__bi' in v && typeof v.__bi === 'string' ? BigInt(v.__bi) : v
+    );
+    return Array.isArray(parsed) ? (parsed as LaunchSnapshot[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function fetchAllLaunches(): Promise<LaunchSnapshot[]> {
   const portalAddr = DEPLOYED.interactiveTestnet.PoodfunTestnetPortal as Address;
   if (!isDeployedAddress(portalAddr)) return [];
@@ -361,7 +525,7 @@ export async function fetchAllLaunches(): Promise<LaunchSnapshot[]> {
           quoteToken,
           targetRaise,
           raised,
-          totalCurveTokensAllocated,
+          totalCreatorTokensAllocated,
           saleDeadline,
           vestingDuration,
           epochDuration,
@@ -379,7 +543,7 @@ export async function fetchAllLaunches(): Promise<LaunchSnapshot[]> {
           publicClient.readContract({ address: launcherAddr, abi: LAUNCHER_ABI, functionName: 'quoteToken' }),
           publicClient.readContract({ address: launcherAddr, abi: LAUNCHER_ABI, functionName: 'targetRaise' }),
           publicClient.readContract({ address: launcherAddr, abi: LAUNCHER_ABI, functionName: 'raised' }),
-          publicClient.readContract({ address: launcherAddr, abi: LAUNCHER_ABI, functionName: 'totalCurveTokensAllocated' }),
+          publicClient.readContract({ address: launcherAddr, abi: LAUNCHER_ABI, functionName: 'totalCreatorTokensAllocated' }),
           publicClient.readContract({ address: launcherAddr, abi: LAUNCHER_ABI, functionName: 'saleDeadline' }),
           publicClient.readContract({ address: launcherAddr, abi: LAUNCHER_ABI, functionName: 'vestingDuration' }),
           publicClient.readContract({ address: launcherAddr, abi: LAUNCHER_ABI, functionName: 'epochDuration' }),
@@ -410,24 +574,32 @@ export async function fetchAllLaunches(): Promise<LaunchSnapshot[]> {
         let totalVolumeQuote = 0n;
         let tradeCount = 0;
         let spotPriceQuotePerToken = 0n;
+        let shieldedBuyNoteCount = 0;
         let dockBalance = 0n;
         let platformTreasury: Address = zeroAddress;
         let launchedAt = 0;
-        let angelRecoupCap = (targetRaise * 15000n) / 10000n;
         let totalRevenue = 0n;
-        let angelPoolAccrued = 0n;
         let creatorRevenueAccrued = 0n;
-        let communityRevenueAccrued = 0n;
+        let traderRevenueAccrued = 0n;
         let platformRevenueAccrued = 0n;
-        let creatorRevenueClaimed = 0n;
-        let communityRevenueClaimed = 0n;
         let platformRevenueClaimed = 0n;
-        let isPhase2AutoSunset = false;
+        let totalRewardWeight = 0n;
+        let totalTraderQuoteClaimed = 0n;
+        let totalTraderTokensClaimed = 0n;
+        let totalCreatorTokensClaimed = 0n;
+        let privateRewardNoteCount = 0;
+        let zkBuyCount = 0;
+        let tokenNoteCount = 0;
+        let shieldedTokenBalance = 0n;
+        let zkRewardQuoteBucket = 0n;
+        let totalZkRewardShares = 0n;
         let effectivePoolReserve = 0n;
         let epochGlobalCap = 0n;
         let epochUsed = 0n;
         let epochRemaining = 0n;
         let vaultDescription = '';
+
+        const zkPoolAddr = getZkPoolAddress();
 
         if (launched && isDeployedAddress(pool) && isDeployedAddress(vault)) {
           const [
@@ -436,19 +608,24 @@ export async function fetchAllLaunches(): Promise<LaunchSnapshot[]> {
             vol,
             tCount,
             spot,
+            sBuyCnt,
             dBal,
             platTreas,
             lAt,
-            recCap,
             totRev,
-            angAcc,
             creAcc,
-            comAcc,
+            trdAcc,
             plaAcc,
-            creClm,
-            comClm,
             plaClm,
-            p2,
+            totWeight,
+            tQClm,
+            tTClm,
+            cTClm,
+            pRewCnt,
+            zkQBucket,
+            zkShares,
+            shTokBal,
+            tokNoteCnt,
             guard,
             vDesc,
           ] = await Promise.all([
@@ -457,21 +634,34 @@ export async function fetchAllLaunches(): Promise<LaunchSnapshot[]> {
             publicClient.readContract({ address: pool, abi: AMM_POOL_ABI, functionName: 'totalVolumeQuote' }),
             publicClient.readContract({ address: pool, abi: AMM_POOL_ABI, functionName: 'tradeCount' }),
             publicClient.readContract({ address: pool, abi: AMM_POOL_ABI, functionName: 'spotPriceQuotePerToken' }),
+            publicClient.readContract({ address: pool, abi: AMM_POOL_ABI, functionName: 'zkBuyCount' }).catch(() => 0n),
             isDeployedAddress(dockAddr)
               ? publicClient.readContract({ address: dockAddr, abi: TOKEN_DOCK_ABI, functionName: 'balanceOf', args: [token, vault] })
               : Promise.resolve(0n),
             publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'platformTreasury' }),
             publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'launchedAt' }),
-            publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'angelRecoupCap' }),
             publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'totalRevenue' }),
-            publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'angelPoolAccrued' }),
             publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'creatorRevenueAccrued' }),
-            publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'communityRevenueAccrued' }),
+            publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'traderRevenueAccrued' }),
             publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'platformRevenueAccrued' }),
-            publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'creatorRevenueClaimed' }),
-            publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'communityRevenueClaimed' }),
             publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'platformRevenueClaimed' }),
-            publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'isPhase2AutoSunset' }),
+            publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'totalRewardWeight' }),
+            publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'totalTraderQuoteClaimed' }),
+            publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'totalTraderTokensClaimed' }),
+            publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'totalCreatorTokensClaimed' }),
+            publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'zkRewardNoteCount' }).catch(() => 0n),
+            publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'zkRewardQuoteBucket' }).catch(() => 0n),
+            publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'totalZkRewardShares' }).catch(() => 0n),
+            isDeployedAddress(zkPoolAddr)
+              ? publicClient
+                  .readContract({ address: zkPoolAddr, abi: ZK_POOL_ABI, functionName: 'shieldedTokenBalance', args: [token] })
+                  .catch(() => 0n)
+              : Promise.resolve(0n),
+            isDeployedAddress(zkPoolAddr)
+              ? publicClient
+                  .readContract({ address: zkPoolAddr, abi: ZK_POOL_ABI, functionName: 'tokenNoteCount', args: [token] })
+                  .catch(() => 0n)
+              : Promise.resolve(0n),
             publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'previewEpochLiquidityGuard' }),
             publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: 'description' }).catch(() => ''),
           ]);
@@ -480,19 +670,25 @@ export async function fetchAllLaunches(): Promise<LaunchSnapshot[]> {
           totalVolumeQuote = vol;
           tradeCount = Number(tCount);
           spotPriceQuotePerToken = spot;
+          shieldedBuyNoteCount = Number(sBuyCnt);
+          zkBuyCount = Number(sBuyCnt);
+          tokenNoteCount = Number(tokNoteCnt);
+          shieldedTokenBalance = shTokBal;
+          zkRewardQuoteBucket = zkQBucket;
+          totalZkRewardShares = zkShares;
           dockBalance = dBal;
           platformTreasury = platTreas;
           launchedAt = Number(lAt);
-          angelRecoupCap = recCap;
           totalRevenue = totRev;
-          angelPoolAccrued = angAcc;
           creatorRevenueAccrued = creAcc;
-          communityRevenueAccrued = comAcc;
+          traderRevenueAccrued = trdAcc;
           platformRevenueAccrued = plaAcc;
-          creatorRevenueClaimed = creClm;
-          communityRevenueClaimed = comClm;
           platformRevenueClaimed = plaClm;
-          isPhase2AutoSunset = p2;
+          totalRewardWeight = totWeight;
+          totalTraderQuoteClaimed = tQClm;
+          totalTraderTokensClaimed = tTClm;
+          totalCreatorTokensClaimed = cTClm;
+          privateRewardNoteCount = Number(pRewCnt);
           [effectivePoolReserve, epochGlobalCap, epochUsed, epochRemaining] = guard;
           vaultDescription = vDesc;
         }
@@ -515,7 +711,7 @@ export async function fetchAllLaunches(): Promise<LaunchSnapshot[]> {
           quoteInfo: findQuoteToken(quoteToken),
           targetRaise,
           raised,
-          totalCurveTokensAllocated,
+          totalCreatorTokensAllocated,
           saleDeadline,
           vestingDuration: Number(vestingDuration),
           epochDuration: Number(epochDuration),
@@ -531,19 +727,25 @@ export async function fetchAllLaunches(): Promise<LaunchSnapshot[]> {
           totalVolumeQuote,
           tradeCount,
           spotPriceQuotePerToken,
+          shieldedBuyNoteCount,
+          zkBuyCount,
+          tokenNoteCount,
+          shieldedTokenBalance,
+          zkRewardQuoteBucket,
+          totalZkRewardShares,
           dockBalance,
           platformTreasury,
           launchedAt,
-          angelRecoupCap,
           totalRevenue,
-          angelPoolAccrued,
           creatorRevenueAccrued,
-          communityRevenueAccrued,
+          traderRevenueAccrued,
           platformRevenueAccrued,
-          creatorRevenueClaimed,
-          communityRevenueClaimed,
           platformRevenueClaimed,
-          isPhase2AutoSunset,
+          totalRewardWeight,
+          totalTraderQuoteClaimed,
+          totalTraderTokensClaimed,
+          totalCreatorTokensClaimed,
+          privateRewardNoteCount,
           effectivePoolReserve,
           epochGlobalCap,
           epochUsed,
@@ -592,31 +794,36 @@ interface RawSwapLog {
  * Chunked eth_getLogs (<= 4,500 blocks per chunk) with real block timestamps so public BSC Testnet RPCs
  * never throw "limit exceeded" and OHLC bars reflect authentic block times!
  */
-export async function fetchPoolSwaps(pool: Address): Promise<SwapLogItem[]> {
+export async function fetchPoolSwaps(pool: Address, maxChunks = 8): Promise<SwapLogItem[]> {
   if (!isDeployedAddress(pool)) return [];
   try {
     const latest = await publicClient.getBlockNumber();
     const chunkSize = 4_500n;
-    const chunks = 8; // Scans last 36,000 blocks safely across all public BSC Testnet nodes
-    const rawLogs: RawSwapLog[] = [];
-
+    const chunks = Math.max(1, maxChunks); // Default 8 chunks (36k blocks); ticker uses fast 2-chunk scan
+    const chunkRanges: Array<{ fromBlock: bigint; toBlock: bigint }> = [];
     for (let i = 0; i < chunks; i++) {
       const toBlock = latest - BigInt(i) * chunkSize;
       if (toBlock <= 0n) break;
       const fromBlock = toBlock > chunkSize ? toBlock - chunkSize + 1n : 0n;
-      try {
-        const part = (await publicClient.getLogs({
-          address: pool,
-          event: POOL_SWAP_EVENT,
-          fromBlock,
-          toBlock,
-        })) as unknown as RawSwapLog[];
-        rawLogs.push(...part);
-      } catch {
-        // skip failing chunk rather than dropping everything
-      }
+      chunkRanges.push({ fromBlock, toBlock });
       if (fromBlock === 0n) break;
     }
+
+    const chunkResults = await Promise.all(
+      chunkRanges.map(async ({ fromBlock, toBlock }) => {
+        try {
+          return (await publicClient.getLogs({
+            address: pool,
+            event: POOL_SWAP_EVENT,
+            fromBlock,
+            toBlock,
+          })) as unknown as RawSwapLog[];
+        } catch {
+          return [] as RawSwapLog[];
+        }
+      })
+    );
+    const rawLogs: RawSwapLog[] = chunkResults.flat();
 
     rawLogs.sort((a, b) =>
       a.blockNumber === b.blockNumber
@@ -681,6 +888,140 @@ export async function fetchPoolSwaps(pool: Address): Promise<SwapLogItem[]> {
   } catch {
     return [];
   }
+}
+
+export interface TokenHolderItem {
+  address: Address;
+  balance: bigint;
+  percent: number;
+  tag: 'V2_POOL' | 'ZK_POOL' | 'TOKEN_DOCK' | 'CREATOR' | 'VAULT' | 'HOLDER';
+}
+
+const ERC20_TRANSFER_EVENT = {
+  type: 'event' as const,
+  name: 'Transfer' as const,
+  inputs: [
+    { indexed: true, name: 'from', type: 'address' as const },
+    { indexed: true, name: 'to', type: 'address' as const },
+    { indexed: false, name: 'value', type: 'uint256' as const },
+  ],
+};
+
+/**
+ * Fetches real live on-chain token holders by scanning recent ERC-20 Transfer events in parallel
+ * chunks and verifying exact current `balanceOf` via batched multicall for every unique address.
+ */
+export async function fetchTokenHolders(params: {
+  token: Address;
+  pool: Address;
+  vault: Address;
+  creator: Address;
+}): Promise<TokenHolderItem[]> {
+  const { token, pool, vault, creator } = params;
+  if (!isDeployedAddress(token)) return [];
+
+  const dockAddr = DEPLOYED.interactiveTestnet.PoodfunTestnetTokenDock as Address;
+  const zkPoolAddr = getZkPoolAddress();
+  const candidateMap = new Map<string, Address>();
+  const addCandidate = (a?: string | null) => {
+    if (!a) return;
+    const lower = a.toLowerCase();
+    if (lower === zeroAddress || lower === '0x000000000000000000000000000000000000dead') return;
+    if (!candidateMap.has(lower)) candidateMap.set(lower, a as Address);
+  };
+
+  addCandidate(pool);
+  if (isDeployedAddress(zkPoolAddr)) addCandidate(zkPoolAddr);
+  addCandidate(dockAddr);
+  addCandidate(vault);
+  addCandidate(creator);
+
+  try {
+    const latest = await publicClient.getBlockNumber();
+    const chunkSize = 4_500n;
+    const chunks = 8;
+    const ranges: Array<{ fromBlock: bigint; toBlock: bigint }> = [];
+    for (let i = 0; i < chunks; i++) {
+      const toBlock = latest - BigInt(i) * chunkSize;
+      if (toBlock <= 0n) break;
+      const fromBlock = toBlock > chunkSize ? toBlock - chunkSize + 1n : 0n;
+      ranges.push({ fromBlock, toBlock });
+      if (fromBlock === 0n) break;
+    }
+
+    const logsNested = await Promise.all(
+      ranges.map(async ({ fromBlock, toBlock }) => {
+        try {
+          return (await publicClient.getLogs({
+            address: token,
+            event: ERC20_TRANSFER_EVENT,
+            fromBlock,
+            toBlock,
+          })) as unknown as Array<{ args: { from?: Address; to?: Address } }>;
+        } catch {
+          return [];
+        }
+      })
+    );
+
+    for (const part of logsNested) {
+      for (const l of part) {
+        addCandidate(l.args?.to);
+        addCandidate(l.args?.from);
+      }
+    }
+  } catch {
+    // keep core system addresses even if log scan fails
+  }
+
+  const candidates = Array.from(candidateMap.values());
+  const bals = await Promise.all(
+    candidates.map(async (addr) => {
+      try {
+        const b = (await publicClient.readContract({
+          address: token,
+          abi: ERC20_FAUCET_ABI,
+          functionName: 'balanceOf',
+          args: [addr],
+        })) as bigint;
+        return { addr, balance: b };
+      } catch {
+        return { addr, balance: 0n };
+      }
+    })
+  );
+
+  const poolL = pool.toLowerCase();
+  const zkPoolL = isDeployedAddress(zkPoolAddr) ? zkPoolAddr.toLowerCase() : '';
+  const dockL = dockAddr.toLowerCase();
+  const vaultL = vault.toLowerCase();
+  const creatorL = creator.toLowerCase();
+
+  return bals
+    .filter((x) => x.balance > 0n)
+    .sort((a, b) => (b.balance > a.balance ? 1 : b.balance < a.balance ? -1 : 0))
+    .map((x) => {
+      const low = x.addr.toLowerCase();
+      const tag: TokenHolderItem['tag'] =
+        low === poolL
+          ? 'V2_POOL'
+          : zkPoolL && low === zkPoolL
+            ? 'ZK_POOL'
+            : low === dockL
+              ? 'TOKEN_DOCK'
+              : low === vaultL
+                ? 'VAULT'
+                : low === creatorL
+                  ? 'CREATOR'
+                  : 'HOLDER';
+      const pct = (Number(formatEther(x.balance)) / 1_000_000_000) * 100;
+      return {
+        address: x.addr,
+        balance: x.balance,
+        percent: Number.isFinite(pct) ? pct : 0,
+        tag,
+      };
+    });
 }
 
 export async function fetchUserBalances(account: Address): Promise<Record<string, bigint>> {
@@ -779,36 +1120,11 @@ export interface LiveTickerItem {
 }
 
 /**
- * Fetches real on-chain swap logs from live V2 pools + real Ghost Bearer Note commitments
- * to power the Pump.fun-style live activity ribbon with 100% genuine BSC Testnet state.
+ * Instant 0ms ticker items built synchronously from already-loaded LaunchSnapshots
+ * so the live ribbon renders immediately with zero RPC delay.
  */
-export async function fetchLiveTickerEvents(launches: LaunchSnapshot[]): Promise<LiveTickerItem[]> {
+export function buildInstantTickerEvents(launches: LaunchSnapshot[]): LiveTickerItem[] {
   const items: LiveTickerItem[] = [];
-
-  const livePools = launches.filter((l) => l.launched && isDeployedAddress(l.pool)).slice(0, 6);
-  const swapArrays = await Promise.all(
-    livePools.map(async (l) => {
-      const logs = await fetchPoolSwaps(l.pool);
-      return logs.slice(-5).map((sw): LiveTickerItem => ({
-        id: `swap-${sw.txHash}-${sw.logIndex}`,
-        kind: sw.isBuy ? 'BUY' : 'SELL',
-        launcher: l.launcher,
-        symbol: l.symbol,
-        image: l.image,
-        accent: l.accent,
-        actor: shortAddr(sw.trader, 5, 4),
-        summary: `${sw.isBuy ? 'bought' : 'sold'} ${fmtTokenWei(sw.quoteDelta, 4)} ${l.quoteInfo.symbol} of`,
-        quoteSymbol: l.quoteInfo.symbol,
-        timestamp: sw.timestamp,
-      }));
-    })
-  );
-
-  for (const arr of swapArrays) {
-    items.push(...arr);
-  }
-
-  // Real Ghost Note commitments & V2 graduations from on-chain LaunchSnapshots
   for (const l of launches) {
     if (l.launched) {
       items.push({
@@ -819,7 +1135,7 @@ export async function fetchLiveTickerEvents(launches: LaunchSnapshot[]): Promise
         image: l.image,
         accent: l.accent,
         actor: shortAddr(l.creator, 5, 4),
-        summary: `graduated to V2 (${fmtTokenWei(l.reserveQuote, 3)} ${l.quoteInfo.symbol} LP)`,
+        summary: `launched V2 (${fmtTokenWei(l.reserveQuote, 3)} ${l.quoteInfo.symbol} LP)`,
         quoteSymbol: l.quoteInfo.symbol,
         timestamp: l.launchedAt || 1,
       });
@@ -840,8 +1156,40 @@ export async function fetchLiveTickerEvents(launches: LaunchSnapshot[]): Promise
       });
     }
   }
-
   return items.sort((a, b) => b.timestamp - a.timestamp).slice(0, 14);
+}
+
+/**
+ * Fetches real on-chain swap logs from live V2 pools (fast 2-chunk parallel scan)
+ * and merges them with instant Ghost Note & launch events.
+ */
+export async function fetchLiveTickerEvents(launches: LaunchSnapshot[]): Promise<LiveTickerItem[]> {
+  const items: LiveTickerItem[] = [...buildInstantTickerEvents(launches)];
+
+  const livePools = launches.filter((l) => l.launched && isDeployedAddress(l.pool)).slice(0, 6);
+  const swapArrays = await Promise.all(
+    livePools.map(async (l) => {
+      const logs = await fetchPoolSwaps(l.pool, 2);
+      return logs.slice(-4).map((sw): LiveTickerItem => ({
+        id: `swap-${sw.txHash}-${sw.logIndex}`,
+        kind: sw.isBuy ? 'BUY' : 'SELL',
+        launcher: l.launcher,
+        symbol: l.symbol,
+        image: l.image,
+        accent: l.accent,
+        actor: shortAddr(sw.trader, 5, 4),
+        summary: `${sw.isBuy ? 'bought' : 'sold'} ${fmtTokenWei(sw.quoteDelta, 4)} ${l.quoteInfo.symbol} of`,
+        quoteSymbol: l.quoteInfo.symbol,
+        timestamp: sw.timestamp,
+      }));
+    })
+  );
+
+  for (const arr of swapArrays) {
+    items.push(...arr);
+  }
+
+  return items.sort((a, b) => b.timestamp - a.timestamp).slice(0, 16);
 }
 
 export function fmtTokenWei(wei: bigint, maxDecimals = 4): string {

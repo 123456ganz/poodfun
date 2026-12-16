@@ -11,24 +11,29 @@ import {
   Download,
   ExternalLink,
   Flame,
-  Globe,
+  Info,
   Layers,
   Loader2,
   Lock,
-  Send,
   Shield,
   Sparkles,
-  Twitter,
+  Users,
 } from 'lucide-react';
 import { decodeEventLog, formatEther, parseEther, zeroAddress, type Address } from 'viem';
 import {
   BSCSCAN_BASE,
+  CHAIN_ID,
+  DEPLOYED,
+  SOURCIFY_BASE,
+  fetchGlobalZkAnonymitySet,
   fetchPoolSwaps,
+  fetchTokenHolders,
   fmtCompact,
   fmtTokenWei,
   formatExactDecimal,
   formatUsdPrice,
   getConnectedWalletClient,
+  getZkPoolAddress,
   isDeployedAddress,
   publicClient,
   safeWriteContract,
@@ -36,23 +41,30 @@ import {
   waitForConfirmedReceipt,
   type LaunchSnapshot,
   type SwapLogItem,
+  type TokenHolderItem,
 } from '@/lib/chain';
-import { AMM_POOL_ABI, ERC20_FAUCET_ABI, LAUNCHER_ABI, VAULT_ABI } from '@/lib/abis';
+import { AMM_POOL_ABI, ERC20_FAUCET_ABI, LAUNCHER_ABI, VAULT_ABI, ZK_POOL_ABI } from '@/lib/abis';
 import {
-  addStealthPosition,
   addStoredNotes,
   autoSliceDeposit,
-  createFreshStealthWallet,
   createGhostNoteKeypair,
   downloadNotesReceipt,
   previewCurveTokensLocal,
   type StoredGhostNote,
 } from '@/lib/poodfunCrypto';
+import {
+  addStoredZkNotes,
+  clearPendingZkEntries,
+  downloadZkNotesBackup,
+  generateZkNoteSecrets,
+  savePendingZkEntries,
+} from '@/lib/zkProver';
 import { toUserNotice, type UserNotice } from '@/lib/friendlyErrors';
 import { VirtualCurveChart } from './VirtualCurveChart';
 import { OhlcChart } from './OhlcChart';
 import { TokenAvatar } from './TokenAvatar';
 import { QuoteLogo } from './QuoteLogo';
+import { TelegramBrandIcon, WebsiteIcon, XBrandIcon } from './SocialIcons';
 
 export function TerminalView({
   launches,
@@ -92,28 +104,33 @@ export function TerminalView({
   const [lastMintedNotes, setLastMintedNotes] = useState<StoredGhostNote[]>([]);
 
   const [swapSide, setSwapSide] = useState<'BUY' | 'SELL'>('BUY');
-  const [shieldedBuy, setShieldedBuy] = useState(true);
-  const [lastStealthAddr, setLastStealthAddr] = useState<Address | null>(null);
+  const [buyMode, setBuyMode] = useState<'zkPrivate' | 'standard'>('zkPrivate');
+  const [lastZkLeafIdx, setLastZkLeafIdx] = useState<number | null>(null);
+  const [globalZkLeaves, setGlobalZkLeaves] = useState<number>(0);
   const [swapInput, setSwapInput] = useState('');
   const [slippageBps, setSlippageBps] = useState<number>(100); // 1% default
   const [swapping, setSwapping] = useState(false);
-  const [claimingRole, setClaimingRole] = useState<'creator' | 'community' | 'platform' | null>(null);
+  const [claimingRole, setClaimingRole] = useState<'direct' | 'platform' | null>(null);
   const [swaps, setSwaps] = useState<SwapLogItem[]>([]);
+  const [holders, setHolders] = useState<TokenHolderItem[]>([]);
+  const [loadingHolders, setLoadingHolders] = useState(false);
   const [userTokenBal, setUserTokenBal] = useState<bigint>(0n);
-  const [bottomTab, setBottomTab] = useState<'trades' | 'guard' | 'vault' | 'dock' | 'disclosure'>('trades');
+  const [bottomTab, setBottomTab] = useState<'trades' | 'holders' | 'info' | 'guard' | 'vault' | 'dock'>('trades');
   const [tradeSideFilter, setTradeSideFilter] = useState<'ALL' | 'BUY' | 'SELL'>('ALL');
   const [simPoolDepthPct, setSimPoolDepthPct] = useState(5);
   const [copiedCa, setCopiedCa] = useState(false);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
 
   useEffect(() => {
     setNowSec(Math.floor(Date.now() / 1000));
     const timer = setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 15_000);
+    fetchGlobalZkAnonymitySet().then((r) => setGlobalZkLeaves(r.leafCount)).catch(() => {});
     return () => clearInterval(timer);
   }, []);
 
   useEffect(() => {
     setLastMintedNotes([]);
-    setLastStealthAddr(null);
+    setLastZkLeafIdx(null);
     setSwapSide('BUY');
     setBottomTab('trades');
     setTradeSideFilter('ALL');
@@ -135,16 +152,30 @@ export function TerminalView({
   useEffect(() => {
     if (!active || !active.launched || !isDeployedAddress(active.pool)) {
       setSwaps([]);
+      setHolders([]);
       return;
     }
     let cancelled = false;
+    setLoadingHolders(true);
     fetchPoolSwaps(active.pool).then((list) => {
       if (!cancelled) setSwaps(list);
     });
+    fetchTokenHolders({
+      token: active.token,
+      pool: active.pool,
+      vault: active.vault,
+      creator: active.creator,
+    })
+      .then((list) => {
+        if (!cancelled) setHolders(list);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingHolders(false);
+      });
     return () => {
       cancelled = true;
     };
-  }, [active?.pool, active?.launched, active?.tradeCount]);
+  }, [active?.pool, active?.token, active?.vault, active?.creator, active?.launched, active?.tradeCount]);
 
   useEffect(() => {
     if (!active || !active.launched || !account || !isDeployedAddress(active.token)) {
@@ -202,7 +233,7 @@ export function TerminalView({
     clampedDeposit > 0n && !isBelowMinTranche ? autoSliceDeposit(clampedDeposit, active.targetRaise) : [];
   const previewTokensOut =
     clampedDeposit > 0n && !isBelowMinTranche
-      ? previewCurveTokensLocal(active.raised, clampedDeposit, active.targetRaise, active.totalCurveTokensAllocated)
+      ? previewCurveTokensLocal(active.raised, clampedDeposit, active.targetRaise, active.totalCreatorTokensAllocated)
       : 0n;
 
   let parsedSwapIn = 0n;
@@ -217,11 +248,11 @@ export function TerminalView({
   let estSwapOut = 0n;
   if (active.launched && parsedSwapIn > 0n && active.reserveQuote > 0n && active.reserveToken > 0n) {
     if (swapSide === 'BUY') {
-      const netQ = (parsedSwapIn * 9600n) / 10000n;
+      const netQ = (parsedSwapIn * 9800n) / 10000n; // Clean 2.0% all-in-one tax
       estSwapOut = (netQ * active.reserveToken) / (active.reserveQuote + netQ);
     } else {
       const grossQ = (parsedSwapIn * active.reserveQuote) / (active.reserveToken + parsedSwapIn);
-      estSwapOut = (grossQ * 9600n) / 10000n;
+      estSwapOut = (grossQ * 9800n) / 10000n;
     }
   }
 
@@ -406,6 +437,24 @@ export function TerminalView({
       const minOut = (estSwapOut * BigInt(10000 - slippageBps)) / 10000n;
 
       if (swapSide === 'BUY') {
+        // Audit LOW-1: Pre-check wallet balance BEFORE prompting ERC-20 approve()!
+        const livePayBal = isNative
+          ? await publicClient.getBalance({ address: userAddr })
+          : ((await publicClient.readContract({
+              address: active.quoteToken,
+              abi: ERC20_FAUCET_ABI,
+              functionName: 'balanceOf',
+              args: [userAddr],
+            })) as bigint);
+        if (livePayBal < parsedSwapIn) {
+          onNotify({
+            tone: 'warning',
+            title: `Insufficient ${active.quoteInfo.symbol} balance`,
+            message: `You need ${formatExactDecimal(parsedSwapIn)} ${active.quoteInfo.symbol}, but your wallet holds ${fmtTokenWei(livePayBal, 4)}.`,
+            hint: 'Open the Testnet Faucet in the top bar to mint free testnet quote assets.',
+          });
+          return;
+        }
         if (!isNative) {
           const allowance = (await publicClient.readContract({
             address: active.quoteToken,
@@ -425,37 +474,165 @@ export function TerminalView({
             await waitForConfirmedReceipt(appHash);
           }
         }
-        if (shieldedBuy) {
-          // 1-Click Automatic Shielded Stealth Buy — zero manual registration, zero commit-reveal wait!
-          const fresh = createFreshStealthWallet();
+        if (buyMode === 'zkPrivate') {
+          // TRUE Unlinkable Groth16 ZK-SNARK Shielded Buy into Depth-16 Poseidon Merkle Tree!
+          const zkPoolAddr = getZkPoolAddress();
+          if (!isDeployedAddress(zkPoolAddr)) {
+            throw new Error('ZK Shielded Pool v3.1.0 is not yet deployed on this network manifest.');
+          }
+          const tokenSecrets = generateZkNoteSecrets();
+          const rewardSecrets = generateZkNoteSecrets();
+
+          // Audit CRITICAL-2: Write-ahead persist ZK secrets BEFORE broadcasting tx (zero fund loss on crash/refresh!)
+          const pendingTokId = `pending:tok:${Date.now()}`;
+          const pendingRewId = `pending:rew:${Date.now()}`;
+          savePendingZkEntries([
+            {
+              id: pendingTokId,
+              action: 'BUY',
+              kind: 'TOKEN',
+              zkPool: zkPoolAddr,
+              token: active.token,
+              vault: active.vault,
+              pool: active.pool,
+              tokenName: active.name,
+              tokenSymbol: active.symbol,
+              quoteSymbol: active.quoteInfo.symbol,
+              secret: tokenSecrets.secret.toString(),
+              nullifier: tokenSecrets.nullifier.toString(),
+              buyerAddress: userAddr,
+              createdAt: Date.now(),
+            },
+            {
+              id: pendingRewId,
+              action: 'BUY',
+              kind: 'REWARD',
+              zkPool: zkPoolAddr,
+              token: active.token,
+              vault: active.vault,
+              pool: active.pool,
+              tokenName: active.name,
+              tokenSymbol: active.symbol,
+              quoteSymbol: active.quoteInfo.symbol,
+              secret: rewardSecrets.secret.toString(),
+              nullifier: rewardSecrets.nullifier.toString(),
+              buyerAddress: userAddr,
+              createdAt: Date.now(),
+            },
+          ]);
+
           const txHash = await safeWriteContract({
             walletClient,
             account: userAddr,
             address: active.pool,
             abi: AMM_POOL_ABI,
-            functionName: 'swapBuyTo',
-            args: [parsedSwapIn, minOut, fresh.address],
+            functionName: 'buyShieldedZk',
+            args: [parsedSwapIn, minOut, tokenSecrets.secretHash, rewardSecrets.secretHash],
             value: isNative ? parsedSwapIn : 0n,
           });
-          await waitForConfirmedReceipt(txHash);
-          addStealthPosition({
-            id: `${active.token.toLowerCase()}:${fresh.address.toLowerCase()}`,
-            token: active.token,
-            tokenSymbol: active.symbol,
-            tokenName: active.name,
-            pool: active.pool,
-            quoteSymbol: active.quoteInfo.symbol,
-            stealthAddress: fresh.address,
-            stealthPrivateKey: fresh.privateKey,
-            boughtQuoteWei: parsedSwapIn.toString(),
-            txHash,
-            createdAt: Date.now(),
-          });
-          setLastStealthAddr(fresh.address);
+          const rcpt = await waitForConfirmedReceipt(txHash);
+          let tokenLeafIndex: number | null = null;
+          let rewardLeafIndex: number | null = null;
+          let tokenCommitment = 0n;
+          let rewardCommitment = 0n;
+          let tokensShielded = 0n;
+          let rewardShares = 0n;
+
+          for (const log of rcpt.logs) {
+            try {
+              if (log.address.toLowerCase() === active.pool.toLowerCase()) {
+                const dec = decodeEventLog({ abi: AMM_POOL_ABI, data: log.data, topics: log.topics });
+                if (dec.eventName === 'ZkShieldedBuy') {
+                  tokenLeafIndex = Number(dec.args.tokenLeafIndex);
+                  rewardLeafIndex = Number(dec.args.rewardLeafIndex);
+                  tokenCommitment = dec.args.tokenCommitment;
+                  rewardCommitment = dec.args.rewardCommitment;
+                  tokensShielded = dec.args.tokensShielded;
+                  rewardShares = dec.args.rewardShares;
+                }
+              } else if (log.address.toLowerCase() === zkPoolAddr.toLowerCase()) {
+                const dec = decodeEventLog({ abi: ZK_POOL_ABI, data: log.data, topics: log.topics });
+                if (dec.eventName === 'TokensShielded' && tokenLeafIndex === null) {
+                  tokenLeafIndex = Number(dec.args.leafIndex);
+                  tokenCommitment = dec.args.commitment;
+                  tokensShielded = dec.args.amount;
+                } else if (dec.eventName === 'RewardNoteMinted' && rewardLeafIndex === null) {
+                  rewardLeafIndex = Number(dec.args.leafIndex);
+                  rewardCommitment = dec.args.commitment;
+                  rewardShares = dec.args.rewardShares;
+                }
+              }
+            } catch {
+              // ignore non-matching logs
+            }
+          }
+
+          const nowMs = Date.now();
+          const toSave = [
+            ...(tokenLeafIndex !== null && tokensShielded > 0n
+              ? [
+                  {
+                    id: `${zkPoolAddr.toLowerCase()}:TOKEN:${tokenLeafIndex}`,
+                    kind: 'TOKEN' as const,
+                    chainId: CHAIN_ID,
+                    zkPool: zkPoolAddr,
+                    token: active.token,
+                    vault: active.vault,
+                    pool: active.pool,
+                    tokenName: active.name,
+                    tokenSymbol: active.symbol,
+                    quoteSymbol: active.quoteInfo.symbol,
+                    leafIndex: tokenLeafIndex,
+                    commitment: tokenCommitment.toString(),
+                    secret: tokenSecrets.secret.toString(),
+                    nullifier: tokenSecrets.nullifier.toString(),
+                    amountWei: tokensShielded.toString(),
+                    quoteSpentWei: parsedSwapIn.toString(),
+                    buyerAddress: userAddr,
+                    txHash,
+                    createdAt: nowMs,
+                  },
+                ]
+              : []),
+            ...(rewardLeafIndex !== null && rewardShares > 0n
+              ? [
+                  {
+                    id: `${zkPoolAddr.toLowerCase()}:REWARD:${rewardLeafIndex}`,
+                    kind: 'REWARD' as const,
+                    chainId: CHAIN_ID,
+                    zkPool: zkPoolAddr,
+                    token: active.token,
+                    vault: active.vault,
+                    pool: active.pool,
+                    tokenName: active.name,
+                    tokenSymbol: active.symbol,
+                    quoteSymbol: active.quoteInfo.symbol,
+                    leafIndex: rewardLeafIndex,
+                    commitment: rewardCommitment.toString(),
+                    secret: rewardSecrets.secret.toString(),
+                    nullifier: rewardSecrets.nullifier.toString(),
+                    amountWei: rewardShares.toString(),
+                    quoteSpentWei: parsedSwapIn.toString(),
+                    buyerAddress: userAddr,
+                    txHash,
+                    createdAt: nowMs + 1,
+                  },
+                ]
+              : []),
+          ];
+
+          const { merged, persisted } = addStoredZkNotes(toSave);
+          clearPendingZkEntries([pendingTokId, pendingRewId]);
+          if (!persisted && toSave.length > 0) {
+            downloadZkNotesBackup(merged, `poodfun-zk-BACKUP-${active.symbol.toLowerCase()}.json`);
+          }
+
+          setLastZkLeafIdx(tokenLeafIndex);
+          fetchGlobalZkAnonymitySet(zkPoolAddr).then((r) => setGlobalZkLeaves(r.leafCount)).catch(() => {});
           onNotify({
             tone: 'success',
-            title: `Shielded Buy Settled → Fresh Stealth Wallet`,
-            message: `$${active.symbol} delivered privately to ${shortAddr(fresh.address)} (unlinked from your main wallet). Saved automatically in Ghost Vault!`,
+            title: `Groth16 ZK Buy Shielded (Merkle Leaf #${tokenLeafIndex ?? '?'})!`,
+            message: `${fmtTokenWei(tokensShielded || estSwapOut, 2)} $${active.symbol} (whole-token quantized) + ERC-4626 ZK Quote Rewards locked in Depth-16 Merkle Tree!`,
           });
         } else {
           const txHash = await safeWriteContract({
@@ -468,11 +645,11 @@ export function TerminalView({
             value: isNative ? parsedSwapIn : 0n,
           });
           await waitForConfirmedReceipt(txHash);
-          setLastStealthAddr(null);
+          setLastZkLeafIdx(null);
           onNotify({
             tone: 'success',
             title: `Bought $${active.symbol} on Live V2 Pool`,
-            message: `4% automatic tax routed live into PoodfunGhostVault (80% Vault · 15% Burn · 5% Flap).`,
+            message: `2.0% fee routed (50% Creator · 40% Trader Rewards · 10% Platform · 10% Burn · 5% Flap) + your wallet earned Direct Trader Rewards!`,
           });
         }
       } else {
@@ -505,7 +682,7 @@ export function TerminalView({
         onNotify({
           tone: 'success',
           title: `Sold $${active.symbol} for ${active.quoteInfo.symbol}`,
-          message: `Swap settled on-chain and 4% tax accrued into PoodfunGhostVault.`,
+          message: `Swap settled on-chain with clean 2.0% all-in-one fee.`,
         });
       }
 
@@ -519,36 +696,30 @@ export function TerminalView({
     }
   }
 
-  async function handleVaultRoleClaim(role: 'creator' | 'community' | 'platform') {
+  async function handleVaultRoleClaim(role: 'direct' | 'platform') {
     if (!active || !isDeployedAddress(active.vault)) return;
     setClaimingRole(role);
     try {
       const { walletClient, account: userAddr } = await getConnectedWalletClient();
       onAccountSynced(userAddr);
 
-      const fnName =
-        role === 'creator'
-          ? 'claimCreatorPayout'
-          : role === 'community'
-            ? 'claimCommunityPayout'
-            : 'claimPlatformRevenue';
-
+      const fnName = role === 'direct' ? 'claimDirectReward' : 'claimPlatform';
       const hash = await safeWriteContract({
         walletClient,
         account: userAddr,
         address: active.vault,
         abi: VAULT_ABI,
         functionName: fnName,
-        args: [userAddr],
+        args: role === 'platform' ? [] : [userAddr],
       });
       await waitForConfirmedReceipt(hash);
       onNotify({
         tone: 'success',
-        title: `Claimed ${role} vault payout`,
+        title: role === 'direct' ? `Claimed $${active.symbol} Trader Rewards` : 'Claimed 10% Platform Treasury Fee',
         message:
           role === 'platform'
-            ? 'Accrued 5% platform quote revenue transferred to Platform Treasury.'
-            : 'Live vault quote revenue and liquidity-guarded TokenDock allocation transferred to your wallet.',
+            ? 'Accrued 10% platform vault share transferred to Platform Treasury.'
+            : 'Your 40% quote fee rewards and liquidity-guarded 150M reward tokens were sent to your wallet.',
       });
       await onRefreshAll();
     } catch (err) {
@@ -564,15 +735,7 @@ export function TerminalView({
   const openUsd = openPriceQuote * active.quoteInfo.priceUsd;
   const priceDeltaPct = active.launched && openUsd > 0 ? ((spotUsd - openUsd) / openUsd) * 100 : 0;
   const mcapUsd = spotUsd * 1_000_000_000;
-  const recoupPct =
-    active.angelRecoupCap > 0n
-      ? Math.min(
-          (Number(formatEther(active.angelPoolAccrued)) / Number(formatEther(active.angelRecoupCap))) * 100,
-          100
-        )
-      : 0;
 
-  const isCreator = Boolean(account && account.toLowerCase() === active.creator.toLowerCase());
   const isPlatform = Boolean(account && account.toLowerCase() === active.platformTreasury.toLowerCase());
 
   const simPoolTokensM = (800 * simPoolDepthPct) / 100;
@@ -680,7 +843,7 @@ export function TerminalView({
               >
                 {active.launched ? (
                   <>
-                    <CheckCircle2 className="h-3 w-3" /> Graduated
+                    <CheckCircle2 className="h-3 w-3" /> Live V2
                   </>
                 ) : isExpired ? (
                   <>
@@ -716,18 +879,18 @@ export function TerminalView({
                 {copiedCa ? <Check className="h-3 w-3 text-[#48dfa8]" /> : <Copy className="h-3 w-3" />}
               </button>
               {active.twitter && (
-                <a href={active.twitter} target="_blank" rel="noreferrer" className="hover:text-[#f7f9ff]">
-                  <Twitter className="h-3 w-3" />
+                <a href={active.twitter} target="_blank" rel="noreferrer" aria-label="X" className="hover:text-[#f7f9ff] transition-colors">
+                  <XBrandIcon className="h-3 w-3" />
                 </a>
               )}
               {active.telegram && (
-                <a href={active.telegram} target="_blank" rel="noreferrer" className="hover:text-[#f7f9ff]">
-                  <Send className="h-3 w-3" />
+                <a href={active.telegram} target="_blank" rel="noreferrer" aria-label="Telegram" className="hover:text-[#38bdf8] transition-colors">
+                  <TelegramBrandIcon className="h-3 w-3" />
                 </a>
               )}
               {active.website && (
-                <a href={active.website} target="_blank" rel="noreferrer" className="hover:text-[#f7f9ff]">
-                  <Globe className="h-3 w-3" />
+                <a href={active.website} target="_blank" rel="noreferrer" aria-label="Website" className="hover:text-[#52e3be] transition-colors">
+                  <WebsiteIcon className="h-3 w-3" />
                 </a>
               )}
             </div>
@@ -769,7 +932,7 @@ export function TerminalView({
             </div>
             <div>
               <dt className="text-[11px] text-[#8391ae]">Tax</dt>
-              <dd className="text-[13.5px] font-semibold text-[#f7f9ff]">4.0%</dd>
+              <dd className="text-[13.5px] font-semibold text-[#f7f9ff]">2.0%</dd>
             </div>
             <div>
               <dt className="text-[11px] text-[#8391ae]">Quote</dt>
@@ -874,10 +1037,11 @@ export function TerminalView({
                     {(
                       [
                         ['trades', 'Trades', swaps.length],
+                        ['holders', 'Holders', holders.length],
+                        ['info', 'Token Info', null],
                         ['guard', 'Liquidity Guard', '≤2%'],
-                        ['vault', '2-Phase Vault', active.isPhase2AutoSunset ? 'P2' : 'P1'],
+                        ['vault', '2% Fee & Rewards', null],
                         ['dock', 'TokenDock', '200M'],
-                        ['disclosure', 'Flap Spec', null],
                       ] as const
                     ).map(([k, lbl, badge]) => (
                       <button
@@ -997,7 +1161,276 @@ export function TerminalView({
                   </div>
                 )}
 
-                {/* TAB 2: All-800M Liquidity Guard + $10M Stress Simulator */}
+                {/* TAB 2: Live On-Chain Holders Distribution */}
+                {bottomTab === 'holders' && (
+                  <div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3 border-b border-[#27324a]/70 bg-[#0e1422] text-xs">
+                      <div className="rounded-xl bg-[#0b101b] border border-[#27324a] px-3 py-2">
+                        <p className="text-[10.5px] text-[#8391ae] inline-flex items-center gap-1">
+                          <Users className="h-3 w-3 text-[#52e3be]" /> Total Holders
+                        </p>
+                        <p className="font-mono-num text-sm font-semibold text-[#f7f9ff] mt-0.5">
+                          {loadingHolders && holders.length === 0 ? '…' : holders.length}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-[#0b101b] border border-[#27324a] px-3 py-2">
+                        <p className="text-[10.5px] text-[#8391ae]">Public / Stealth Wallets</p>
+                        <p className="font-mono-num text-sm font-semibold text-[#5cc8f5] mt-0.5">
+                          {holders.filter((h) => h.tag === 'HOLDER').length}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-[#0b101b] border border-[#27324a] px-3 py-2">
+                        <p className="text-[10.5px] text-[#8391ae]">V2 Pool Reserve</p>
+                        <p className="font-mono-num text-sm font-semibold text-[#48dfa8] mt-0.5">
+                          {(holders.find((h) => h.tag === 'V2_POOL')?.percent ?? 0).toFixed(2)}%
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-[#0b101b] border border-[#27324a] px-3 py-2">
+                        <p className="text-[10.5px] text-[#8391ae]">Top 10 Non-Pool Share</p>
+                        <p className="font-mono-num text-sm font-semibold text-[#f7f9ff] mt-0.5">
+                          {holders
+                            .filter((h) => h.tag !== 'V2_POOL' && h.tag !== 'ZK_POOL' && h.tag !== 'TOKEN_DOCK')
+                            .slice(0, 10)
+                            .reduce((a, h) => a + h.percent, 0)
+                            .toFixed(2)}
+                          %
+                        </p>
+                      </div>
+                    </div>
+
+                    {loadingHolders && holders.length === 0 ? (
+                      <div className="py-10 text-center text-xs text-[#8391ae] flex items-center justify-center gap-2">
+                        <Loader2 className="h-4 w-4 animate-spin text-[#52e3be]" />
+                        Scanning live on-chain ERC-20 holders…
+                      </div>
+                    ) : holders.length === 0 ? (
+                      <p className="text-xs text-[#8391ae] py-8 text-center">No on-chain holders indexed yet.</p>
+                    ) : (
+                      <div className="overflow-x-auto max-h-[400px] overflow-y-auto">
+                        <table className="w-full text-left text-[12px]">
+                          <thead className="sticky top-0 text-[11px] text-[#8391ae] border-b border-[#27324a] bg-[#0e1422]">
+                            <tr>
+                              <th className="py-2 pl-4 pr-2 font-medium">#</th>
+                              <th className="py-2 px-2 font-medium">Holder Address</th>
+                              <th className="py-2 px-2 font-medium">Role</th>
+                              <th className="py-2 px-2 text-right font-medium">Balance ({active.symbol})</th>
+                              <th className="py-2 px-2 text-right font-medium">Value (USD)</th>
+                              <th className="py-2 pl-2 pr-4 text-right font-medium">% Supply</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#27324a]/50 font-mono-num">
+                            {holders.slice(0, 120).map((h, i) => {
+                              const usdVal = Number(formatEther(h.balance)) * spotUsd;
+                              return (
+                                <tr key={h.address} className="hover:bg-[#192135] transition-colors">
+                                  <td className="py-2 pl-4 pr-2 text-[#8391ae]">{i + 1}</td>
+                                  <td className="py-2 px-2">
+                                    <a
+                                      href={`${BSCSCAN_BASE}/address/${h.address}`}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="text-[#f7f9ff] hover:text-[#52e3be] inline-flex items-center gap-1"
+                                    >
+                                      {shortAddr(h.address, 7, 5)}
+                                      <ExternalLink className="h-2.5 w-2.5 text-[#8391ae]" />
+                                    </a>
+                                  </td>
+                                  <td className="py-2 px-2">
+                                    {h.tag === 'V2_POOL' ? (
+                                      <span className="rounded bg-[#48dfa8]/15 border border-[#48dfa8]/30 px-1.5 py-0.5 text-[10px] font-sans font-semibold text-[#9af4d8]">
+                                        V2 Pool · LP Burned
+                                      </span>
+                                    ) : h.tag === 'ZK_POOL' ? (
+                                      <span className="rounded bg-[#52e3be]/18 border border-[#52e3be]/40 px-1.5 py-0.5 text-[10px] font-sans font-semibold text-[#9af4d8]">
+                                        Groth16 ZK Pool
+                                      </span>
+                                    ) : h.tag === 'TOKEN_DOCK' ? (
+                                      <span className="rounded bg-[#5cc8f5]/15 border border-[#5cc8f5]/30 px-1.5 py-0.5 text-[10px] font-sans font-semibold text-[#7dd3fc]">
+                                        TokenDock Guard
+                                      </span>
+                                    ) : h.tag === 'CREATOR' ? (
+                                      <span className="rounded bg-[#fbbf24]/15 border border-[#fbbf24]/30 px-1.5 py-0.5 text-[10px] font-sans font-semibold text-[#fde68a]">
+                                        Creator
+                                      </span>
+                                    ) : (
+                                      <span className="rounded bg-white/[0.04] border border-[#27324a] px-1.5 py-0.5 text-[10px] font-sans text-[#bcc6dc]">
+                                        Stealth / Holder
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="py-2 px-2 text-right text-[#f7f9ff]">{fmtTokenWei(h.balance, 2)}</td>
+                                  <td className="py-2 px-2 text-right text-[#48dfa8]">${fmtCompact(usdVal, 2)}</td>
+                                  <td className="py-2 pl-2 pr-4 text-right">
+                                    <div className="inline-flex items-center justify-end gap-2">
+                                      <span className="w-12 h-1.5 rounded-full bg-[#0b101b] overflow-hidden hidden sm:inline-block">
+                                        <span
+                                          className="block h-full rounded-full bg-gradient-to-r from-[#52e3be] to-[#5cc8f5]"
+                                          style={{ width: `${Math.min(Math.max(h.percent, 1.5), 100)}%` }}
+                                        />
+                                      </span>
+                                      <span className="text-[#bcc6dc] min-w-[46px] text-right">
+                                        {h.percent.toFixed(2)}%
+                                      </span>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* TAB 3: Complete Token Info & Security Audit Card */}
+                {bottomTab === 'info' && (
+                  <div className="p-4 space-y-4 text-xs">
+                    <div className="flex flex-wrap items-start justify-between gap-4 pb-3 border-b border-[#27324a]/70">
+                      <div className="flex items-start gap-3 max-w-xl">
+                        <TokenAvatar
+                          src={active.image}
+                          symbol={active.symbol}
+                          accent={active.accent}
+                          sizeClass="h-12 w-12"
+                          roundedClass="rounded-2xl"
+                        />
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-sm font-bold text-[#f7f9ff]">
+                              {active.name} <span className="font-mono-num text-[#8391ae]">(${active.symbol})</span>
+                            </h3>
+                            <span className="rounded-full bg-[#52e3be]/14 border border-[#52e3be]/30 px-2 py-0.5 text-[10px] font-semibold text-[#9af4d8]">
+                              {active.category}
+                            </span>
+                          </div>
+                          <p className="text-[12px] text-[#bcc6dc] leading-relaxed">{active.tagline}</p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        {active.twitter && (
+                          <a
+                            href={active.twitter}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#27324a] bg-[#0b101b] px-2.5 py-1.5 text-[11px] text-[#f7f9ff] hover:border-[#3d4e70]"
+                          >
+                            <XBrandIcon className="h-3 w-3" /> X
+                          </a>
+                        )}
+                        {active.telegram && (
+                          <a
+                            href={active.telegram}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#27324a] bg-[#0b101b] px-2.5 py-1.5 text-[11px] text-[#38bdf8] hover:border-[#3d4e70]"
+                          >
+                            <TelegramBrandIcon className="h-3 w-3" /> Telegram
+                          </a>
+                        )}
+                        {active.website && (
+                          <a
+                            href={active.website}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#27324a] bg-[#0b101b] px-2.5 py-1.5 text-[11px] text-[#52e3be] hover:border-[#3d4e70]"
+                          >
+                            <WebsiteIcon className="h-3 w-3" /> Website
+                          </a>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Security & Tokenomics Checkboxes */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      {[
+                        ['Total Supply', '1,000,000,000 Fixed', 'Mint permanently locked'],
+                        ['V2 Pool LP', '80% · 100% Burned', 'Zero rug-pull LP withdrawal'],
+                        ['Anti-Dump Guard', '≤ 2.00% / 24h', 'Synced to live V2 reserve'],
+                        ['Trading Fee', '2.0% All-in-One', '50% Creator · 40% Traders · 10% Plat'],
+                      ].map(([label, val, sub]) => (
+                        <div key={label} className="rounded-xl bg-[#0b101b] border border-[#27324a] p-3">
+                          <p className="text-[10.5px] text-[#8391ae] inline-flex items-center gap-1">
+                            <Info className="h-3 w-3 text-[#52e3be]" /> {label}
+                          </p>
+                          <p className="font-mono-num text-[12.5px] font-semibold text-[#f7f9ff] mt-0.5">{val}</p>
+                          <p className="text-[10.5px] text-[#8391ae] mt-0.5">{sub}</p>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Verified On-Chain Contract Addresses */}
+                    <div className="rounded-xl bg-[#0b101b] border border-[#27324a] divide-y divide-[#27324a]/60">
+                      {(
+                        [
+                          ['Token Contract', active.token, true],
+                          ['V2 AMM Pool', active.pool, true],
+                          ...(isDeployedAddress(DEPLOYED.zkPrivacy?.PoodfunZkShieldedPool)
+                            ? [['Groth16 ZK Shielded Pool', DEPLOYED.zkPrivacy!.PoodfunZkShieldedPool!, true] as [string, string, boolean]]
+                            : []),
+                          ['Ghost Vault (Flap IStrategy)', active.vault, false],
+                          ['Flap Ghost Launcher', active.launcher, false],
+                          ['TokenDock Custody (200M)', DEPLOYED.interactiveTestnet.PoodfunTestnetTokenDock, true],
+                          ['Creator Wallet', active.creator, false],
+                        ] as [string, string, boolean][]
+                      ).map(([lbl, addr, hasSourcify]) => (
+                        <div key={lbl} className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[#8391ae]">{lbl}</span>
+                          <div className="flex items-center gap-2.5 font-mono-num">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(addr).catch(() => {});
+                                setCopiedField(lbl);
+                                setTimeout(() => setCopiedField((p) => (p === lbl ? null : p)), 1500);
+                              }}
+                              className="inline-flex items-center gap-1 text-[#f7f9ff] hover:text-[#52e3be]"
+                            >
+                              {shortAddr(addr, 8, 6)}
+                              {copiedField === lbl ? (
+                                <Check className="h-3 w-3 text-[#48dfa8]" />
+                              ) : (
+                                <Copy className="h-3 w-3 text-[#8391ae]" />
+                              )}
+                            </button>
+                            <a
+                              href={`${BSCSCAN_BASE}/address/${addr}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-[11px] text-[#5cc8f5] hover:underline"
+                            >
+                              BscScan
+                            </a>
+                            {hasSourcify && (
+                              <a
+                                href={`${SOURCIFY_BASE}/${addr}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-[11px] text-[#48dfa8] hover:underline"
+                              >
+                                Sourcify
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {active.vaultDescription && (
+                      <div className="rounded-xl bg-[#0b101b] border border-[#27324a] p-3.5">
+                        <p className="text-[10.5px] uppercase tracking-wider text-[#52e3be] font-semibold mb-1">
+                          On-Chain Flap Vault Disclosure
+                        </p>
+                        <p className="font-mono-num text-[11px] text-[#bcc6dc] leading-relaxed break-words">
+                          {active.vaultDescription}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* TAB 4: All-200M Liquidity Guard + $10M Stress Simulator */}
                 {bottomTab === 'guard' && (
                   <div className="p-4 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1059,67 +1492,46 @@ export function TerminalView({
                   </div>
                 )}
 
-                {/* TAB 3: 2-Phase Auto-Sunset Vault */}
+                {/* TAB 5: Clean 2.0% Fee & Rewards Vault */}
                 {bottomTab === 'vault' && (
                   <div className="p-4 space-y-4">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5cc8f5]">
                         <Flame className="h-4 w-4" />
-                        2-Phase Auto-Sunset Tax Vault (60/35/5 &rarr; 45/50/5 at 1.5&times;)
+                        Clean 2.0% Tax Vault (50% Creator Private · 40% Trader Rewards · 10% Platform)
                       </span>
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                          active.isPhase2AutoSunset
-                            ? 'bg-[#48dfa8]/14 text-[#48dfa8]'
-                            : 'bg-[#5cc8f5]/14 text-[#5cc8f5]'
-                        }`}
-                      >
-                        {active.isPhase2AutoSunset ? 'Phase 2 · Auto-Sunset Live' : 'Phase 1 · Recouping LP'}
+                      <span className="rounded-full bg-[#48dfa8]/14 text-[#48dfa8] px-2.5 py-0.5 text-[11px] font-semibold">
+                        85% Vault · 10% Burn · 5% Flap
                       </span>
                     </div>
 
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-[#8391ae]">Ghost Angel 1.5&times; Principal Recoupment</span>
-                        <span className="font-mono-num text-[#f7f9ff] font-semibold">{recoupPct.toFixed(2)}%</span>
-                      </div>
-                      <div className="h-2 rounded-full bg-[#0b101b] overflow-hidden border border-[#27324a]">
-                        <div
-                          className="h-full rounded-full bg-gradient-to-r from-[#52e3be] to-[#5cc8f5]"
-                          style={{ width: `${Math.max(recoupPct, 2)}%` }}
-                        />
-                      </div>
-                      <p className="font-mono-num text-[11px] text-[#8391ae]">
-                        {fmtTokenWei(active.angelPoolAccrued, 5)} / {fmtTokenWei(active.angelRecoupCap, 5)}{' '}
-                        {active.quoteInfo.symbol}
-                      </p>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
                       <div className="rounded-xl bg-[#0b101b] border border-[#27324a] p-3">
-                        <p className="text-[10.5px] text-[#8391ae]">Creator Unclaimed Tax Revenue</p>
-                        <p className="font-mono-num text-sm font-semibold text-[#f7f9ff] mt-0.5 inline-flex items-center gap-1.5">
+                        <p className="text-[10.5px] text-[#8391ae]">Creator Private Pool (50%)</p>
+                        <p className="font-mono-num text-sm font-semibold text-[#5cc8f5] mt-0.5 inline-flex items-center gap-1.5">
                           <QuoteLogo symbol={active.quoteInfo.symbol} size={14} />
-                          {fmtTokenWei(
-                            active.creatorRevenueAccrued > active.creatorRevenueClaimed
-                              ? active.creatorRevenueAccrued - active.creatorRevenueClaimed
-                              : 0n,
-                            5
-                          )}{' '}
-                          {active.quoteInfo.symbol}
+                          {fmtTokenWei(active.creatorRevenueAccrued, 5)} {active.quoteInfo.symbol}
+                        </p>
+                        <p className="text-[10px] text-[#8391ae] mt-0.5">+ 50M Creator Vesting (Ghost Notes)</p>
+                      </div>
+                      <div className="rounded-xl bg-[#0b101b] border border-[#27324a] p-3">
+                        <p className="text-[10.5px] text-[#8391ae]">Trader Rewards Pool (40%)</p>
+                        <p className="font-mono-num text-sm font-semibold text-[#48dfa8] mt-0.5 inline-flex items-center gap-1.5">
+                          <QuoteLogo symbol={active.quoteInfo.symbol} size={14} />
+                          {fmtTokenWei(active.traderRevenueAccrued, 5)} {active.quoteInfo.symbol}
+                        </p>
+                        <p className="text-[10px] text-[#8391ae] mt-0.5">
+                          + 150M Guarded Tokens · {active.shieldedBuyNoteCount} Private Buys
                         </p>
                       </div>
                       <div className="rounded-xl bg-[#0b101b] border border-[#27324a] p-3">
-                        <p className="text-[10.5px] text-[#8391ae]">Community / Platform Unclaimed</p>
-                        <p className="font-mono-num text-sm font-semibold text-[#5cc8f5] mt-0.5 inline-flex items-center gap-1.5">
+                        <p className="text-[10.5px] text-[#8391ae]">Platform Treasury (10%)</p>
+                        <p className="font-mono-num text-sm font-semibold text-[#c4b5fd] mt-0.5 inline-flex items-center gap-1.5">
                           <QuoteLogo symbol={active.quoteInfo.symbol} size={14} />
                           {fmtTokenWei(
-                            (active.communityRevenueAccrued > active.communityRevenueClaimed
-                              ? active.communityRevenueAccrued - active.communityRevenueClaimed
-                              : 0n) +
-                              (active.platformRevenueAccrued > active.platformRevenueClaimed
-                                ? active.platformRevenueAccrued - active.platformRevenueClaimed
-                                : 0n),
+                            active.platformRevenueAccrued > active.platformRevenueClaimed
+                              ? active.platformRevenueAccrued - active.platformRevenueClaimed
+                              : 0n,
                             5
                           )}{' '}
                           {active.quoteInfo.symbol}
@@ -1133,43 +1545,33 @@ export function TerminalView({
                         onClick={onOpenVault}
                         className="poodfun-pearl-btn rounded-xl px-4 py-2 text-xs"
                       >
-                        Stealth Claim Ghost Notes
+                        Open Rewards &amp; Private Claims
                       </button>
-                      {isCreator && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={claimingRole !== null}
-                            onClick={() => handleVaultRoleClaim('creator')}
-                            className="rounded-xl border border-[#27324a] bg-[#0b101b] px-3.5 py-2 text-xs font-medium text-[#f7f9ff] hover:border-[#3d4e70] disabled:opacity-50"
-                          >
-                            {claimingRole === 'creator' ? 'Claiming…' : 'Claim Creator'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={claimingRole !== null}
-                            onClick={() => handleVaultRoleClaim('community')}
-                            className="rounded-xl border border-[#27324a] bg-[#0b101b] px-3.5 py-2 text-xs font-medium text-[#5cc8f5] hover:border-[#3d4e70] disabled:opacity-50"
-                          >
-                            {claimingRole === 'community' ? 'Claiming…' : 'Claim Community'}
-                          </button>
-                        </>
+                      {account && (
+                        <button
+                          type="button"
+                          disabled={claimingRole !== null}
+                          onClick={() => handleVaultRoleClaim('direct')}
+                          className="rounded-xl border border-[#48dfa8]/40 bg-[#48dfa8]/12 px-3.5 py-2 text-xs font-semibold text-[#9af4d8] hover:bg-[#48dfa8]/20 disabled:opacity-50"
+                        >
+                          {claimingRole === 'direct' ? 'Claiming…' : 'Claim My Direct Rewards'}
+                        </button>
                       )}
                       {isPlatform && (
                         <button
                           type="button"
                           disabled={claimingRole !== null}
                           onClick={() => handleVaultRoleClaim('platform')}
-                          className="rounded-xl border border-[#27324a] bg-[#0b101b] px-3.5 py-2 text-xs font-medium text-[#48dfa8] hover:border-[#3d4e70] disabled:opacity-50"
+                          className="rounded-xl border border-[#27324a] bg-[#0b101b] px-3.5 py-2 text-xs font-medium text-[#c4b5fd] hover:border-[#3d4e70] disabled:opacity-50"
                         >
-                          {claimingRole === 'platform' ? 'Claiming…' : 'Claim Platform'}
+                          {claimingRole === 'platform' ? 'Claiming…' : 'Claim Platform 10%'}
                         </button>
                       )}
                     </div>
                   </div>
                 )}
 
-                {/* TAB 4: TokenDock Custody */}
+                {/* TAB 6: TokenDock Custody */}
                 {bottomTab === 'dock' && (
                   <div className="p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                     <div className="rounded-xl bg-[#0b101b] border border-[#27324a] p-3.5">
@@ -1197,20 +1599,6 @@ export function TerminalView({
                         {shortAddr(active.vault, 10, 8)}
                       </a>
                       <p className="text-[11px] text-[#8391ae] mt-0.5">Flap IStrategy · TokenDockRouter</p>
-                    </div>
-                  </div>
-                )}
-
-                {/* TAB 5: Live Flap Spec Disclosure */}
-                {bottomTab === 'disclosure' && (
-                  <div className="p-4">
-                    <div className="rounded-xl bg-[#0b101b] border border-[#27324a] p-3.5">
-                      <p className="text-[10.5px] uppercase tracking-wider text-[#52e3be] font-semibold mb-1.5">
-                        Live On-Chain Vault.description()
-                      </p>
-                      <p className="font-mono-num text-[11px] text-[#bcc6dc] leading-relaxed break-words">
-                        {active.vaultDescription || 'Read directly from deployed PoodfunGhostVault contract.'}
-                      </p>
                     </div>
                   </div>
                 )}
@@ -1539,48 +1927,90 @@ export function TerminalView({
                 </div>
               </div>
 
-              {/* 1-Click Automatic Shielded Stealth Buy Toggle (Zero Registration!) */}
+              {/* 2 Honest Modes: ZK Private (Groth16 Poseidon Merkle Pool) vs Standard */}
               {swapSide === 'BUY' && (
-                <button
-                  type="button"
-                  onClick={() => setShieldedBuy((v) => !v)}
-                  className={`w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-colors ${
-                    shieldedBuy
-                      ? 'border-[#52e3be]/45 bg-[#52e3be]/10'
-                      : 'border-[#27324a] bg-[#0b101b] hover:border-[#3d4e70]'
-                  }`}
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Shield className={`h-4 w-4 shrink-0 ${shieldedBuy ? 'text-[#52e3be]' : 'text-[#8391ae]'}`} />
-                    <div className="min-w-0">
-                      <p className="text-[12px] font-semibold text-[#f7f9ff] leading-tight">
-                        Shielded Stealth Buy
-                      </p>
-                      <p className="text-[10.5px] text-[#8391ae] truncate">
-                        {shieldedBuy
-                          ? 'Auto-routes tokens to fresh unlinked wallet (1 click)'
-                          : 'Standard buy directly to connected wallet'}
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-1 rounded-xl border border-[#27324a] bg-[#0b101b] p-1">
+                    {(
+                      [
+                        ['zkPrivate', 'ZK Private (Groth16)'],
+                        ['standard', 'Standard'],
+                      ] as const
+                    ).map(([k, lbl]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => setBuyMode(k)}
+                        className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                          buyMode === k
+                            ? k === 'zkPrivate'
+                              ? 'bg-[#52e3be]/18 text-[#9af4d8] border border-[#52e3be]/40'
+                              : 'bg-[#222c45] text-[#f7f9ff]'
+                            : 'text-[#8391ae] hover:text-[#bcc6dc]'
+                        }`}
+                      >
+                        {k === 'zkPrivate' && <Shield className="h-3 w-3 shrink-0" />}
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+
+                  {buyMode === 'zkPrivate' && (
+                    <div className="rounded-xl border border-[#52e3be]/25 bg-[#52e3be]/[0.05] p-2.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10.5px]">
+                        <span className="font-semibold text-[#9af4d8] whitespace-nowrap">Uniform Privacy Tiers</span>
+                        <span className="font-mono-num text-[#7dd3fc] whitespace-nowrap">
+                          Token Set: {active.tokenNoteCount} &middot; Global: {globalZkLeaves}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {(active.quoteInfo.symbol === 'tBNB'
+                          ? ['0.0005', '0.001', '0.01', '0.05']
+                          : active.quoteInfo.category === 'STOCK_RWA'
+                            ? ['10', '25', '50', '100']
+                            : ['50', '100', '500', '1000']
+                        ).map((tier) => (
+                          <button
+                            key={tier}
+                            type="button"
+                            onClick={() => setSwapInput(tier)}
+                            className={`h-7 rounded-md border font-mono-num text-[10.5px] font-semibold transition-colors ${
+                              swapInput === tier
+                                ? 'border-[#52e3be]/60 bg-[#52e3be]/20 text-[#9af4d8]'
+                                : 'border-[#27324a] bg-[#0b101b] text-[#bcc6dc] hover:border-[#3d4e70] hover:text-[#f7f9ff]'
+                            }`}
+                          >
+                            {tier}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="text-[10.5px] text-[#94a3b8] leading-snug">
+                        Zero destination wallet on-chain &amp; zero <span className="font-mono-num text-[#bcc6dc]">noteId</span> link. Whole-token deposits + ERC-4626 quote fee rewards lock in the Depth-16 Poseidon Merkle Pool (65,536 leaves) — withdraw clean round chunks later to ANY fresh Wallet B via an in-browser Groth16 proof.
                       </p>
                     </div>
-                  </div>
-                  <span
-                    className={`h-5 w-9 rounded-full p-0.5 transition-colors shrink-0 ${
-                      shieldedBuy ? 'bg-[#48dfa8]' : 'bg-[#27324a]'
-                    }`}
-                  >
-                    <span
-                      className={`block h-4 w-4 rounded-full bg-[#0b101b] transition-transform ${
-                        shieldedBuy ? 'translate-x-4' : 'translate-x-0'
-                      }`}
-                    />
-                  </span>
-                </button>
+                  )}
+
+                  {buyMode === 'standard' && (
+                    <p className="text-[10.5px] text-[#8391ae] px-0.5 leading-snug">
+                      Direct public buy to your connected wallet (automatically earns 1-click Direct Trader Rewards).
+                    </p>
+                  )}
+                </div>
               )}
 
               {/* Route Flag */}
-              <div className="flex items-center justify-between rounded-lg bg-[#192135] px-3 py-2 text-[11.5px] text-[#bcc6dc]">
-                <span>{swapSide === 'BUY' && shieldedBuy ? 'Flap V2 · Stealth Delivery' : 'Routed to Flap V2 AMM'}</span>
-                <span className="font-mono-num text-[#52e3be] text-[11px]">80% Float · LP Burned</span>
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg bg-[#192135] px-3 py-2 text-[11px] text-[#bcc6dc]">
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#52e3be] shrink-0" />
+                  {swapSide === 'BUY'
+                    ? buyMode === 'zkPrivate'
+                      ? 'Groth16 ZK Pool'
+                      : 'Flap V2 · Direct'
+                    : 'Flap V2 AMM'}
+                </span>
+                <span className="font-mono-num text-[#52e3be] text-[10.5px] whitespace-nowrap">
+                  2.0% Fee &middot; 80% Float
+                </span>
               </div>
 
               {/* Solid Execution CTA */}
@@ -1596,58 +2026,59 @@ export function TerminalView({
               >
                 {swapping ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
-                ) : swapSide === 'BUY' && shieldedBuy ? (
+                ) : swapSide === 'BUY' && buyMode === 'zkPrivate' ? (
                   <Shield className="h-4 w-4" />
                 ) : (
                   <ArrowDownUp className="h-4 w-4" />
                 )}
                 {swapping
-                  ? 'Executing V2 Swap…'
+                  ? buyMode === 'zkPrivate' && swapSide === 'BUY'
+                    ? 'Shielding into Poseidon Merkle Tree…'
+                    : 'Executing V2 Swap…'
                   : swapSide === 'BUY'
-                    ? shieldedBuy
-                      ? `Shielded Buy ${active.symbol}`
+                    ? buyMode === 'zkPrivate'
+                      ? `ZK Private Buy ${active.symbol}`
                       : `Buy ${active.symbol}`
                     : `Sell ${active.symbol}`}
               </button>
 
-              {lastStealthAddr && swapSide === 'BUY' && (
+              {lastZkLeafIdx !== null && swapSide === 'BUY' && (
                 <div className="rounded-xl border border-[#52e3be]/35 bg-[#52e3be]/10 p-3 flex items-center justify-between gap-2 text-[11px]">
                   <div className="min-w-0">
-                    <p className="font-semibold text-[#9af4d8]">Delivered to Stealth Wallet</p>
-                    <p className="font-mono-num text-[#bcc6dc] truncate">{shortAddr(lastStealthAddr, 8, 6)}</p>
+                    <p className="font-semibold text-[#9af4d8]">ZK Leaf #{lastZkLeafIdx} Shielded!</p>
+                    <p className="text-[#bcc6dc]">Generate Groth16 proof in Rewards to claim to any fresh wallet</p>
                   </div>
                   <button
                     type="button"
                     onClick={onOpenVault}
                     className="rounded-lg bg-[#48dfa8]/20 border border-[#48dfa8]/35 px-2.5 py-1.5 font-semibold text-[#9af4d8] hover:bg-[#48dfa8]/30 shrink-0"
                   >
-                    Ghost Vault
+                    ZK Claim
                   </button>
                 </div>
               )}
 
               <p className="text-center text-[11px] text-[#8391ae]">
-                4.0% all-in-one tax included (80% Vault · 15% Burn · 5% Flap)
+                2.0% fee: 85% Vault (50% Creator · 40% Traders · 10% Platform) · 10% Burn · 5% Flap
               </p>
             </div>
           )}
 
-          {/* Bottom-Right Card 1: Curve / Vault Status (exact usepod.fun Curve Card) */}
+          {/* Bottom-Right Card 1: Live V2 Pool Status */}
           <div className="poodfun-card rounded-[14px] p-4 space-y-3">
             {active.launched ? (
               <>
                 <div className="flex items-center justify-between">
                   <span className="inline-flex items-center gap-1.5 text-[14px] font-semibold text-[#f7f9ff]">
                     <CheckCircle2 className="h-4 w-4 text-[#48dfa8]" />
-                    Curve complete
+                    Live V2 Pool · LP Burned
                   </span>
-                  <span className="font-mono-num text-[11px] text-[#5cc8f5]">
-                    {active.isPhase2AutoSunset ? 'Phase 2 Sunset' : `P1 · ${recoupPct.toFixed(1)}%`}
+                  <span className="font-mono-num text-[11px] text-[#52e3be]">
+                    {active.shieldedBuyNoteCount} Private Buys
                   </span>
                 </div>
                 <p className="text-xs text-[#8391ae]">
-                  {fmtTokenWei(active.targetRaise, 3)} {active.quoteInfo.symbol} raised · trading live on V2 with
-                  &le;2.00%/24h anti-dump guard.
+                  80% public V2 float + 150M Trader Rewards &amp; 50M Creator Vesting guarded &le;2.00%/24h.
                 </p>
                 <div className="flex items-center gap-2">
                   <button
@@ -1655,7 +2086,7 @@ export function TerminalView({
                     onClick={onOpenVault}
                     className="flex-1 h-9 rounded-lg border border-[#27324a] bg-[#192135] text-xs font-semibold text-[#f7f9ff] hover:border-[#3d4e70] transition-colors"
                   >
-                    Ghost Vault {activeNotesCount > 0 ? `(${activeNotesCount})` : ''}
+                    Rewards &amp; Vault {activeNotesCount > 0 ? `(${activeNotesCount})` : ''}
                   </button>
                   <button
                     type="button"

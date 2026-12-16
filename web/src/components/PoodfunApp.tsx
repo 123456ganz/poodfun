@@ -165,6 +165,10 @@ export function PoodfunApp() {
     setTab('terminal');
   }
 
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [tab]);
+
   return (
     <div className="min-h-screen flex flex-col">
       <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[#050912]/82 backdrop-blur-xl">

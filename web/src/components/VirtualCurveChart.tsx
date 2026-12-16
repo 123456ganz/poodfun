@@ -75,7 +75,7 @@ export function VirtualCurveChart({
       <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
         <div>
           <p className="text-[11px] uppercase tracking-[0.16em] text-emerald-300/90 font-medium">
-            Shielded Virtual AMM Curve · x · y = k (α = 0.40)
+            Shielded Virtual AMM Curve · <span className="normal-case">x · y = k (α = 0.40)</span>
           </p>
           <h3 className="text-base font-semibold text-white mt-0.5">
             750M Donor Allocation Curve vs PancakeSwap V2 Opening Price

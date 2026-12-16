@@ -716,12 +716,12 @@ export function TerminalView({
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="poodfun-card rounded-3xl p-5 space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
-                      <Shield className="h-4 w-4" />
+                      <Shield className="h-4 w-4 shrink-0" />
                       All-800M Liquidity Guard (&le;2% / 24h)
                     </span>
-                    <span className="font-mono-num text-[11px] text-slate-400">±25% Synced Clamp</span>
+                    <span className="font-mono-num text-[11px] text-slate-400 shrink-0">+25% Upper Clamp</span>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2.5 text-xs">
@@ -1075,11 +1075,11 @@ export function TerminalView({
                   </div>
 
                   <div className="rounded-2xl bg-slate-950/75 border border-slate-800/80 p-3.5 space-y-2.5 text-xs">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-emerald-300 font-medium inline-flex items-center gap-1.5">
-                        <Sparkles className="h-3.5 w-3.5" /> Auto-Sliced Ghost Notes
+                        <Sparkles className="h-3.5 w-3.5 shrink-0" /> Auto-Sliced Ghost Notes
                       </span>
-                      <span className="font-mono-num text-white font-semibold">
+                      <span className="font-mono-num text-white font-semibold shrink-0">
                         {previewSlices.length} Uniform Notes
                       </span>
                     </div>

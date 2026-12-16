@@ -1,19 +1,45 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AreaSeries,
   CandlestickSeries,
   ColorType,
   HistogramSeries,
+  PriceScaleMode,
   createChart,
+  type AreaData,
   type CandlestickData,
   type HistogramData,
   type IChartApi,
   type ISeriesApi,
   type UTCTimestamp,
 } from 'lightweight-charts';
+import { CandlestickChart, LineChart, RotateCcw } from 'lucide-react';
 import { formatEther } from 'viem';
-import { formatUsdPrice, type SwapLogItem } from '@/lib/chain';
+import { fmtCompact, formatUsdPrice, type SwapLogItem } from '@/lib/chain';
+
+type ChartMode = 'candles' | 'line';
+type TimeframeKey = '1m' | '5m' | '15m' | '1h' | '4h' | '1D';
+
+const TIMEFRAMES: { key: TimeframeKey; sec: number }[] = [
+  { key: '1m', sec: 60 },
+  { key: '5m', sec: 300 },
+  { key: '15m', sec: 900 },
+  { key: '1h', sec: 3600 },
+  { key: '4h', sec: 14400 },
+  { key: '1D', sec: 86400 },
+];
+
+interface BarPoint {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  vol: number;
+  buyDom: boolean;
+}
 
 export function OhlcChart({
   swaps,
@@ -33,52 +59,152 @@ export function OhlcChart({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const areaRef = useRef<ISeriesApi<'Area'> | null>(null);
   const volRef = useRef<ISeriesApi<'Histogram'> | null>(null);
 
-  // Create chart instance once (reused cleanly across swap refreshes without wiping zoom/pan!)
+  const [mode, setMode] = useState<ChartMode>('candles');
+  const [tf, setTf] = useState<TimeframeKey>('1m');
+  const [logScale, setLogScale] = useState(false);
+  const [autoScale, setAutoScale] = useState(true);
+  const [hoverBar, setHoverBar] = useState<BarPoint | null>(null);
+
+  const bars = useMemo<BarPoint[]>(() => {
+    const scale = Number.isFinite(quotePriceUsd) && quotePriceUsd > 0 ? quotePriceUsd : 1;
+    const rawOpen = openPriceQuote * scale;
+    const baseOpen = Number.isFinite(rawOpen) && rawOpen > 0 ? rawOpen : 1e-9;
+    const bucketSec = TIMEFRAMES.find((x) => x.key === tf)?.sec ?? 60;
+
+    const firstSwapTs = swaps[0]?.timestamp;
+    const rawGenesis =
+      launchedAt && launchedAt > 0
+        ? firstSwapTs && launchedAt >= firstSwapTs
+          ? firstSwapTs - bucketSec
+          : launchedAt
+        : firstSwapTs
+          ? firstSwapTs - bucketSec
+          : Math.floor(Date.now() / 1000) - bucketSec;
+
+    const genesisBucket = Math.floor(rawGenesis / bucketSec) * bucketSec;
+
+    const barMap = new Map<number, BarPoint>();
+    barMap.set(genesisBucket, {
+      time: genesisBucket,
+      open: baseOpen,
+      high: baseOpen,
+      low: baseOpen,
+      close: baseOpen,
+      vol: 0,
+      buyDom: true,
+    });
+
+    let prevClose = baseOpen;
+    let lastTs = genesisBucket;
+
+    for (const s of swaps) {
+      const rawClose = s.spotPrice * scale;
+      const close = Number.isFinite(rawClose) && rawClose > 0 ? rawClose : prevClose;
+      const rawVol = Number(formatEther(s.quoteDelta)) * scale;
+      const vol = Number.isFinite(rawVol) && rawVol >= 0 ? rawVol : 0;
+
+      // For 1m view with rapid testnet swaps in the same minute, keep distinct visual bars using real timestamp
+      let barTs =
+        tf === '1m'
+          ? Number.isFinite(s.timestamp) && s.timestamp > genesisBucket
+            ? s.timestamp
+            : lastTs + 15
+          : Math.floor((Number.isFinite(s.timestamp) ? s.timestamp : lastTs + bucketSec) / bucketSec) * bucketSec;
+      if (barTs < lastTs) barTs = lastTs;
+
+      const existing = barMap.get(barTs);
+      if (existing) {
+        existing.high = Math.max(existing.high, close);
+        existing.low = Math.min(existing.low, close);
+        existing.close = close;
+        existing.vol += vol;
+        existing.buyDom = existing.close >= existing.open;
+      } else {
+        barMap.set(barTs, {
+          time: barTs,
+          open: prevClose,
+          high: Math.max(prevClose, close),
+          low: Math.min(prevClose, close),
+          close,
+          vol,
+          buyDom: s.isBuy,
+        });
+      }
+      prevClose = close;
+      lastTs = barTs;
+    }
+
+    return Array.from(barMap.values()).sort((a, b) => a.time - b.time);
+  }, [swaps, openPriceQuote, quotePriceUsd, launchedAt, tf]);
+
+  const barLookupRef = useRef<Map<number, BarPoint>>(new Map());
+  useEffect(() => {
+    const m = new Map<number, BarPoint>();
+    for (const b of bars) m.set(b.time, b);
+    barLookupRef.current = m;
+  }, [bars]);
+
+  // Create chart instance once
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 
     const monoFont =
       typeof window !== 'undefined'
-        ? getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim() || 'ui-monospace, monospace'
+        ? getComputedStyle(document.documentElement).getPropertyValue('--font-geist-mono').trim() ||
+          'ui-monospace, monospace'
         : 'ui-monospace, monospace';
 
     const chart = createChart(el, {
       autoSize: true,
       layout: {
-        background: { type: ColorType.Solid, color: '#060c18' },
-        textColor: '#94a3b8',
+        background: { type: ColorType.Solid, color: '#121827' },
+        textColor: '#8391ae',
         fontFamily: monoFont,
         fontSize: 11,
       },
       grid: {
-        vertLines: { color: 'rgba(148, 163, 184, 0.08)' },
-        horzLines: { color: 'rgba(148, 163, 184, 0.08)' },
+        vertLines: { color: 'rgba(131, 145, 174, 0.07)' },
+        horzLines: { color: 'rgba(131, 145, 174, 0.07)' },
       },
       rightPriceScale: {
-        borderColor: 'rgba(148, 163, 184, 0.14)',
-        minimumWidth: 90,
+        borderColor: '#27324a',
+        minimumWidth: 92,
       },
       timeScale: {
-        borderColor: 'rgba(148, 163, 184, 0.14)',
+        borderColor: '#27324a',
         timeVisible: true,
         secondsVisible: true,
       },
       crosshair: {
-        vertLine: { color: 'rgba(16, 245, 160, 0.45)' },
-        horzLine: { color: 'rgba(56, 189, 248, 0.45)' },
+        vertLine: { color: 'rgba(92, 200, 245, 0.4)' },
+        horzLine: { color: 'rgba(82, 227, 190, 0.4)' },
       },
-      height: 310,
+      height: 390,
     });
 
     const candleSeries = chart.addSeries(CandlestickSeries, {
-      upColor: '#10F5A0',
-      downColor: '#F43F5E',
+      upColor: '#48dfa8',
+      downColor: '#fb7185',
       borderVisible: false,
-      wickUpColor: '#10F5A0',
-      wickDownColor: '#F43F5E',
+      wickUpColor: '#48dfa8',
+      wickDownColor: '#fb7185',
+      priceFormat: {
+        type: 'custom',
+        minMove: 1e-12,
+        formatter: (price: number) => formatUsdPrice(price),
+      },
+    });
+
+    const areaSeries = chart.addSeries(AreaSeries, {
+      lineColor: '#52e3be',
+      topColor: 'rgba(82, 227, 190, 0.28)',
+      bottomColor: 'rgba(82, 227, 190, 0.0)',
+      lineWidth: 2,
+      visible: false,
       priceFormat: {
         type: 'custom',
         minMove: 1e-12,
@@ -93,125 +219,211 @@ export function OhlcChart({
       lastValueVisible: false,
     });
     volSeries.priceScale().applyOptions({
-      scaleMargins: { top: 0.8, bottom: 0 },
+      scaleMargins: { top: 0.82, bottom: 0 },
+    });
+
+    chart.subscribeCrosshairMove((param) => {
+      if (!param.time || typeof param.time !== 'number') {
+        setHoverBar(null);
+        return;
+      }
+      const match = barLookupRef.current.get(param.time);
+      setHoverBar(match ?? null);
     });
 
     chartRef.current = chart;
     candleRef.current = candleSeries;
+    areaRef.current = areaSeries;
     volRef.current = volSeries;
 
     return () => {
       chart.remove();
       chartRef.current = null;
       candleRef.current = null;
+      areaRef.current = null;
       volRef.current = null;
     };
   }, []);
 
-  // Update live data series smoothly whenever swaps or active token changes
+  // Toggle Candles vs Line series cleanly
+  useEffect(() => {
+    candleRef.current?.applyOptions({ visible: mode === 'candles' });
+    areaRef.current?.applyOptions({ visible: mode === 'line' });
+  }, [mode]);
+
+  // Toggle Log / Auto price scale options
+  useEffect(() => {
+    chartRef.current?.priceScale('right').applyOptions({
+      mode: logScale ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
+      autoScale,
+    });
+  }, [logScale, autoScale]);
+
+  // Feed OHLC + Area + Volume data
   useEffect(() => {
     const candleSeries = candleRef.current;
+    const areaSeries = areaRef.current;
     const volSeries = volRef.current;
     const chart = chartRef.current;
-    if (!candleSeries || !volSeries || !chart) return;
+    if (!candleSeries || !areaSeries || !volSeries || !chart) return;
 
-    const scale = Number.isFinite(quotePriceUsd) && quotePriceUsd > 0 ? quotePriceUsd : 1;
-    const rawOpen = openPriceQuote * scale;
-    const baseOpen = Number.isFinite(rawOpen) && rawOpen > 0 ? rawOpen : 1e-9;
-
-    const firstSwapTs = swaps[0]?.timestamp;
-    const genesisTs =
-      launchedAt && launchedAt > 0
-        ? firstSwapTs && launchedAt >= firstSwapTs
-          ? firstSwapTs - 60
-          : launchedAt
-        : firstSwapTs
-          ? firstSwapTs - 60
-          : Math.floor(Date.now() / 1000) - 60;
-
-    // Aggregate authentic on-chain swaps into strictly ascending unique timestamp bars
-    const barMap = new Map<number, { open: number; high: number; low: number; close: number; vol: number; buyDom: boolean }>();
-    barMap.set(genesisTs, {
-      open: baseOpen,
-      high: baseOpen,
-      low: baseOpen,
-      close: baseOpen,
-      vol: 0,
-      buyDom: true,
-    });
-
-    let prevClose = baseOpen;
-    let lastTs = genesisTs;
-
-    for (const s of swaps) {
-      const rawClose = s.spotPrice * scale;
-      const close = Number.isFinite(rawClose) && rawClose > 0 ? rawClose : prevClose;
-      const rawVol = Number(formatEther(s.quoteDelta)) * scale;
-      const vol = Number.isFinite(rawVol) && rawVol >= 0 ? rawVol : 0;
-
-      // Ensure unique monotonic timestamp (>= genesisTs + 1)
-      let barTs = Number.isFinite(s.timestamp) && s.timestamp > genesisTs ? s.timestamp : lastTs + 15;
-      if (barTs < lastTs) barTs = lastTs;
-
-      const existing = barMap.get(barTs);
-      if (existing) {
-        existing.high = Math.max(existing.high, close);
-        existing.low = Math.min(existing.low, close);
-        existing.close = close;
-        existing.vol += vol;
-        existing.buyDom = existing.close >= existing.open;
-      } else {
-        barMap.set(barTs, {
-          open: prevClose,
-          high: Math.max(prevClose, close),
-          low: Math.min(prevClose, close),
-          close,
-          vol,
-          buyDom: s.isBuy,
-        });
-      }
-
-      prevClose = close;
-      lastTs = barTs;
-    }
-
-    const sortedTs = Array.from(barMap.keys()).sort((a, b) => a - b);
-    const candles: CandlestickData<UTCTimestamp>[] = sortedTs.map((t) => {
-      const b = barMap.get(t)!;
-      return { time: t as UTCTimestamp, open: b.open, high: b.high, low: b.low, close: b.close };
-    });
-    const volumes: HistogramData<UTCTimestamp>[] = sortedTs.map((t) => {
-      const b = barMap.get(t)!;
-      return {
-        time: t as UTCTimestamp,
-        value: b.vol,
-        color: b.vol === 0 ? 'rgba(56, 189, 248, 0.25)' : b.buyDom ? 'rgba(16, 245, 160, 0.35)' : 'rgba(244, 63, 94, 0.35)',
-      };
-    });
+    const candles: CandlestickData<UTCTimestamp>[] = bars.map((b) => ({
+      time: b.time as UTCTimestamp,
+      open: b.open,
+      high: b.high,
+      low: b.low,
+      close: b.close,
+    }));
+    const areas: AreaData<UTCTimestamp>[] = bars.map((b) => ({
+      time: b.time as UTCTimestamp,
+      value: b.close,
+    }));
+    const volumes: HistogramData<UTCTimestamp>[] = bars.map((b) => ({
+      time: b.time as UTCTimestamp,
+      value: b.vol,
+      color:
+        b.vol === 0
+          ? 'rgba(92, 200, 245, 0.22)'
+          : b.buyDom
+            ? 'rgba(72, 223, 168, 0.34)'
+            : 'rgba(251, 113, 133, 0.34)',
+    }));
 
     candleSeries.setData(candles);
+    areaSeries.setData(areas);
     volSeries.setData(volumes);
     chart.timeScale().fitContent();
-  }, [swaps, openPriceQuote, quotePriceUsd, launchedAt]);
+  }, [bars]);
+
+  const activeBar = hoverBar ?? bars[bars.length - 1];
+  const barDeltaPct =
+    activeBar && activeBar.open > 0 ? ((activeBar.close - activeBar.open) / activeBar.open) * 100 : 0;
 
   return (
-    <div className="poodfun-card rounded-3xl p-4 sm:p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <div>
-          <p className="text-[11px] uppercase tracking-[0.16em] text-sky-300/90 font-medium">
-            Live On-Chain V2 AMM OHLC · TradingView Lightweight Charts
-          </p>
-          <h3 className="text-base font-semibold text-white">
-            {tokenSymbol} / {quoteSymbol}{' '}
-            <span className="text-slate-400 font-normal text-xs">(USD Indexed · {swaps.length} Live Swaps)</span>
-          </h3>
+    <div className="poodfun-card rounded-[14px] p-3 space-y-2">
+      {/* Pro Chart Toolbar (exact usepod.fun rhythm) */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Candles / Line segmented pill */}
+          <div className="inline-flex items-center rounded-lg bg-[#0b101b] border border-[#27324a] p-0.5">
+            <button
+              type="button"
+              onClick={() => setMode('candles')}
+              className={`inline-flex items-center gap-1.5 h-7 rounded-md px-2.5 text-[11px] font-semibold transition-colors ${
+                mode === 'candles' ? 'bg-[#222c45] text-[#f7f9ff]' : 'text-[#8391ae] hover:text-[#bcc6dc]'
+              }`}
+            >
+              <CandlestickChart className="h-3.5 w-3.5" /> Candles
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('line')}
+              className={`inline-flex items-center gap-1.5 h-7 rounded-md px-2.5 text-[11px] font-semibold transition-colors ${
+                mode === 'line' ? 'bg-[#222c45] text-[#f7f9ff]' : 'text-[#8391ae] hover:text-[#bcc6dc]'
+              }`}
+            >
+              <LineChart className="h-3.5 w-3.5" /> Line
+            </button>
+          </div>
+
+          {/* Timeframe pill strip */}
+          <div className="inline-flex items-center rounded-lg bg-[#0b101b] border border-[#27324a] p-0.5">
+            {TIMEFRAMES.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => setTf(item.key)}
+                className={`h-7 rounded-md px-2 font-mono-num text-[11px] font-medium transition-colors ${
+                  tf === item.key ? 'bg-[#222c45] text-[#f7f9ff]' : 'text-[#8391ae] hover:text-[#bcc6dc]'
+                }`}
+              >
+                {item.key}
+              </button>
+            ))}
+          </div>
         </div>
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/25 bg-emerald-400/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
-          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-          Real BSC Testnet Logs
-        </span>
+
+        {/* Right chart scale controls */}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setLogScale(false);
+              setAutoScale(true);
+              chartRef.current?.timeScale().fitContent();
+            }}
+            className="inline-flex items-center gap-1 h-7 rounded-lg border border-[#27324a] bg-[#0b101b] px-2.5 text-[11px] font-medium text-[#8391ae] hover:text-[#f7f9ff] transition-colors"
+          >
+            <RotateCcw className="h-3 w-3" /> Reset
+          </button>
+          <button
+            type="button"
+            onClick={() => setLogScale((v) => !v)}
+            className={`h-7 rounded-lg border px-2.5 text-[11px] font-medium transition-colors ${
+              logScale
+                ? 'border-[#5cc8f5]/45 bg-[#222c45] text-[#f7f9ff]'
+                : 'border-[#27324a] bg-[#0b101b] text-[#8391ae] hover:text-[#f7f9ff]'
+            }`}
+          >
+            Log
+          </button>
+          <button
+            type="button"
+            onClick={() => setAutoScale((v) => !v)}
+            className={`h-7 rounded-lg border px-2.5 text-[11px] font-medium transition-colors ${
+              autoScale
+                ? 'border-[#52e3be]/45 bg-[#222c45] text-[#f7f9ff]'
+                : 'border-[#27324a] bg-[#0b101b] text-[#8391ae] hover:text-[#f7f9ff]'
+            }`}
+          >
+            Auto
+          </button>
+        </div>
       </div>
-      <div ref={containerRef} className="w-full h-[310px] rounded-2xl overflow-hidden border border-slate-800/80" />
+
+      {/* Live OHLCV Legend Strip */}
+      {activeBar && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-[11px] font-mono-num">
+          <span className="font-semibold text-[#f7f9ff]">
+            {tokenSymbol}/{quoteSymbol} · {tf}
+          </span>
+          <span className="text-[#8391ae]">
+            O <span className={barDeltaPct >= 0 ? 'text-[#48dfa8]' : 'text-[#fb7185]'}>{formatUsdPrice(activeBar.open)}</span>
+          </span>
+          <span className="text-[#8391ae]">
+            H <span className={barDeltaPct >= 0 ? 'text-[#48dfa8]' : 'text-[#fb7185]'}>{formatUsdPrice(activeBar.high)}</span>
+          </span>
+          <span className="text-[#8391ae]">
+            L <span className={barDeltaPct >= 0 ? 'text-[#48dfa8]' : 'text-[#fb7185]'}>{formatUsdPrice(activeBar.low)}</span>
+          </span>
+          <span className="text-[#8391ae]">
+            C <span className={barDeltaPct >= 0 ? 'text-[#48dfa8]' : 'text-[#fb7185]'}>{formatUsdPrice(activeBar.close)}</span>
+          </span>
+          <span className={barDeltaPct >= 0 ? 'text-[#48dfa8]' : 'text-[#fb7185]'}>
+            ({barDeltaPct >= 0 ? '+' : ''}
+            {barDeltaPct.toFixed(2)}%)
+          </span>
+          <span className="text-[#8391ae]">
+            Vol <span className="text-[#bcc6dc]">${fmtCompact(activeBar.vol, 2)}</span>
+          </span>
+          <span className="ml-auto inline-flex items-center gap-1 text-[10px] text-[#52e3be]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#52e3be] animate-pulse" />
+            {swaps.length} Live On-Chain Swaps
+          </span>
+        </div>
+      )}
+
+      {/* Chart Canvas with Translucent Pufferfish Mascot Watermark */}
+      <div className="relative w-full h-[390px] rounded-xl overflow-hidden border border-[#27324a]/70">
+        <div ref={containerRef} className="w-full h-full" />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute left-3 bottom-8 flex items-center gap-2 opacity-20 select-none"
+        >
+          <img src="/poodfun-logo-192.png" alt="" className="h-8 w-8 rounded-full" />
+          <span className="text-sm font-semibold tracking-tight text-[#f7f9ff]">poodfun</span>
+        </div>
+      </div>
     </div>
   );
 }

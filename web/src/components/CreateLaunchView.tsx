@@ -30,6 +30,7 @@ import { TESTNET_PORTAL_ABI } from '@/lib/abis';
 import { encodeLaunchConfigPayload, randomBytes32 } from '@/lib/poodfunCrypto';
 import { toUserNotice, type UserNotice } from '@/lib/friendlyErrors';
 import { TokenAvatar } from './TokenAvatar';
+import { QuoteLogo } from './QuoteLogo';
 
 const PAIR_PRESETS: Record<string, string[]> = {
   tBNB: ['0.002', '0.005', '0.01'],
@@ -521,25 +522,30 @@ export function CreateLaunchView({
                   onClick={() => selectPair(q)}
                   className={`rounded-2xl border p-3 text-left transition ${
                     active
-                      ? 'border-emerald-400/55 bg-emerald-400/12 shadow-[0_0_24px_-12px_rgba(16,245,160,0.6)]'
-                      : 'border-slate-800 bg-slate-950/55 hover:border-slate-700'
+                      ? 'border-[#52e3be]/60 bg-[#52e3be]/12'
+                      : 'border-[#27324a] bg-[#0b101b] hover:border-[#3d4e70]'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-sm font-semibold text-white">{q.symbol}</span>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="inline-flex items-center gap-2 text-sm font-semibold text-[#f7f9ff]">
+                      <QuoteLogo symbol={q.symbol} size={22} />
+                      {q.symbol}
+                    </span>
                     <span
-                      className={`text-[9px] font-medium px-1.5 py-0.5 rounded-full ${
+                      className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-full ${
                         isStock
-                          ? 'bg-sky-400/15 text-sky-300'
+                          ? 'bg-[#5cc8f5]/15 text-[#5cc8f5]'
                           : q.category === 'NATIVE'
-                            ? 'bg-emerald-400/15 text-emerald-300'
-                            : 'bg-teal-400/15 text-teal-200'
+                            ? 'bg-[#fbbf24]/15 text-[#fbbf24]'
+                            : 'bg-[#48dfa8]/15 text-[#48dfa8]'
                       }`}
                     >
                       {isStock ? 'STOCK' : q.category === 'NATIVE' ? 'NATIVE' : 'USD'}
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-400 truncate mt-0.5">~${q.priceUsd}</p>
+                  <p className="text-[11px] text-[#8391ae] truncate mt-1.5">
+                    {q.name} · ~${q.priceUsd}
+                  </p>
                 </button>
               );
             })}
@@ -650,28 +656,35 @@ export function CreateLaunchView({
           </div>
           <div className="rounded-2xl border border-slate-800/90 bg-slate-950/85 p-4 space-y-3">
             <div className="flex items-start gap-3.5">
-              <TokenAvatar
-                src={image}
-                symbol={previewSymbol}
-                accent={selectedQuote.category === 'STOCK_RWA' ? '#38BDF8' : '#10F5A0'}
-                sizeClass="h-20 w-20"
-                roundedClass="rounded-2xl"
-              />
+              <div className="relative shrink-0">
+                <TokenAvatar
+                  src={image}
+                  symbol={previewSymbol}
+                  accent={selectedQuote.category === 'STOCK_RWA' ? '#5cc8f5' : '#52e3be'}
+                  sizeClass="h-16 w-16"
+                  roundedClass="rounded-2xl"
+                />
+                <span className="absolute -bottom-1 -right-1 rounded-full ring-2 ring-[#0b101b] bg-[#0b101b]">
+                  <QuoteLogo symbol={selectedQuote.symbol} size={22} />
+                </span>
+              </div>
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-sm font-bold text-white truncate">{previewName}</span>
-                    <span className="font-mono-num text-xs text-slate-400 shrink-0">${previewSymbol}</span>
+                    <span className="text-sm font-bold text-[#f7f9ff] truncate">{previewName}</span>
+                    <span className="font-mono-num text-xs text-[#8391ae] shrink-0">${previewSymbol}</span>
                   </div>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-sky-400/15 border border-sky-400/30 px-2 py-0.5 text-[10px] font-medium text-sky-300 shrink-0">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#5cc8f5]/15 border border-[#5cc8f5]/30 px-2 py-0.5 text-[10px] font-medium text-[#5cc8f5] shrink-0">
                     <Lock className="h-2.5 w-2.5" /> Curve
                   </span>
                 </div>
-                <p className="font-mono-num text-xs font-semibold text-emerald-300">
-                  V2 Open MC: ${fmtCompact(v2OpenMcapUsd, 1)}{' '}
-                  <span className="text-slate-500 font-normal">· Pair {selectedQuote.symbol}</span>
+                <p className="font-mono-num text-xs font-semibold text-[#48dfa8] inline-flex items-center gap-1.5">
+                  <span>V2 Open MC: ${fmtCompact(v2OpenMcapUsd, 1)}</span>
+                  <span className="text-[#8391ae] font-normal">·</span>
+                  <QuoteLogo symbol={selectedQuote.symbol} size={13} />
+                  <span className="text-[#bcc6dc] font-normal">{selectedQuote.symbol}</span>
                 </p>
-                <p className="text-[11px] text-slate-400 line-clamp-2 leading-snug">{previewTagline}</p>
+                <p className="text-[11px] text-[#8391ae] line-clamp-2 leading-snug">{previewTagline}</p>
               </div>
             </div>
             <div className="space-y-1">

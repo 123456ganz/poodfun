@@ -14,6 +14,7 @@ import {
 } from '@/lib/chain';
 import { ERC20_FAUCET_ABI } from '@/lib/abis';
 import { toUserNotice, type UserNotice } from '@/lib/friendlyErrors';
+import { QuoteLogo } from './QuoteLogo';
 
 export function FaucetModal({
   open,
@@ -116,27 +117,30 @@ export function FaucetModal({
             return (
               <div
                 key={q.symbol}
-                className="rounded-2xl border border-slate-800/90 bg-slate-950/60 p-4 flex flex-col justify-between gap-3"
+                className="rounded-2xl border border-[#27324a] bg-[#0b101b] p-4 flex flex-col justify-between gap-3"
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-semibold text-white">{q.symbol}</span>
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                          isStock
-                            ? 'bg-sky-400/15 text-sky-300 border border-sky-400/25'
-                            : isNative
-                              ? 'bg-emerald-400/15 text-emerald-300 border border-emerald-400/25'
-                              : 'bg-teal-400/15 text-teal-200 border border-teal-400/25'
-                        }`}
-                      >
-                        {isStock ? 'RWA Stock' : isNative ? 'Native Gas' : 'Stablecoin'}
-                      </span>
+                  <div className="flex items-center gap-2.5">
+                    <QuoteLogo symbol={q.symbol} size={32} />
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold text-[#f7f9ff]">{q.symbol}</span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                            isStock
+                              ? 'bg-[#5cc8f5]/15 text-[#5cc8f5] border border-[#5cc8f5]/25'
+                              : isNative
+                                ? 'bg-[#fbbf24]/15 text-[#fbbf24] border border-[#fbbf24]/25'
+                                : 'bg-[#48dfa8]/15 text-[#48dfa8] border border-[#48dfa8]/25'
+                          }`}
+                        >
+                          {isStock ? 'RWA Stock' : isNative ? 'Native Gas' : 'Stablecoin'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#8391ae] mt-0.5">{q.name}</p>
                     </div>
-                    <p className="text-[11px] text-slate-400 mt-0.5">{q.name}</p>
                   </div>
-                  <span className="font-mono-num text-[11px] text-slate-400">~${q.priceUsd}</span>
+                  <span className="font-mono-num text-[11px] text-[#8391ae]">~${q.priceUsd}</span>
                 </div>
 
                 <div className="flex items-center justify-between pt-2 border-t border-slate-800/70">

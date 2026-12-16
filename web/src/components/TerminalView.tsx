@@ -5,6 +5,7 @@ import {
   ArrowDownUp,
   Check,
   CheckCircle2,
+  ChevronLeft,
   Clock,
   Copy,
   Download,
@@ -16,7 +17,6 @@ import {
   Lock,
   Send,
   Shield,
-  ShieldAlert,
   Sparkles,
   Twitter,
 } from 'lucide-react';
@@ -50,11 +50,13 @@ import { toUserNotice, type UserNotice } from '@/lib/friendlyErrors';
 import { VirtualCurveChart } from './VirtualCurveChart';
 import { OhlcChart } from './OhlcChart';
 import { TokenAvatar } from './TokenAvatar';
+import { QuoteLogo } from './QuoteLogo';
 
 export function TerminalView({
   launches,
   selectedLauncher,
   onSelectLaunch,
+  onBackToDiscover,
   account,
   balances,
   notes,
@@ -66,14 +68,15 @@ export function TerminalView({
 }: {
   launches: LaunchSnapshot[];
   selectedLauncher: string | null;
-  onSelectLaunch: (addr: string) => void;
+  onSelectLaunch: (launcher: string) => void;
+  onBackToDiscover?: () => void;
   account: Address | null;
   balances: Record<string, bigint>;
   notes: StoredGhostNote[];
   onAccountSynced: (acc: Address) => void;
   onRefreshAll: () => Promise<void>;
   onNotify: (n: UserNotice) => void;
-  onNotesUpdated: (notes: StoredGhostNote[]) => void;
+  onNotesUpdated: (next: StoredGhostNote[]) => void;
   onOpenVault: () => void;
 }) {
   const active = useMemo(
@@ -88,11 +91,13 @@ export function TerminalView({
 
   const [swapSide, setSwapSide] = useState<'BUY' | 'SELL'>('BUY');
   const [swapInput, setSwapInput] = useState('');
+  const [slippageBps, setSlippageBps] = useState<number>(100); // 1% default
   const [swapping, setSwapping] = useState(false);
   const [claimingRole, setClaimingRole] = useState<'creator' | 'community' | 'platform' | null>(null);
   const [swaps, setSwaps] = useState<SwapLogItem[]>([]);
   const [userTokenBal, setUserTokenBal] = useState<bigint>(0n);
-  const [bottomTab, setBottomTab] = useState<'trades' | 'dock' | 'disclosure'>('trades');
+  const [bottomTab, setBottomTab] = useState<'trades' | 'guard' | 'vault' | 'dock' | 'disclosure'>('trades');
+  const [tradeSideFilter, setTradeSideFilter] = useState<'ALL' | 'BUY' | 'SELL'>('ALL');
   const [simPoolDepthPct, setSimPoolDepthPct] = useState(5);
   const [copiedCa, setCopiedCa] = useState(false);
 
@@ -105,40 +110,43 @@ export function TerminalView({
   useEffect(() => {
     setLastMintedNotes([]);
     setSwapSide('BUY');
+    setBottomTab('trades');
+    setTradeSideFilter('ALL');
     if (!active) return;
-    if (!active.launched) {
-      const rem = active.targetRaise > active.raised ? active.targetRaise - active.raised : 0n;
-      const minTr = active.targetRaise / 1000n > 0n ? active.targetRaise / 1000n : 1n;
-      const quarter = rem / 4n;
-      const suggested = quarter >= minTr ? quarter : rem;
-      setDepositInput(formatExactDecimal(suggested));
-    } else {
-      const base =
-        active.quoteInfo.symbol === 'tBNB' ? '0.0005' : active.quoteInfo.category === 'STOCK_RWA' ? '15' : '250';
-      setSwapInput(base);
-    }
-  }, [active?.launcher, active?.launched]);
+
+    const rem = active.targetRaise > active.raised ? active.targetRaise - active.raised : 0n;
+    const minT = active.targetRaise / 1000n > 0n ? active.targetRaise / 1000n : 1n;
+    const defaultDep = rem > 0n ? (rem / 4n >= minT ? rem / 4n : rem) : 0n;
+    setDepositInput(defaultDep > 0n ? formatExactDecimal(defaultDep) : '');
+    setSwapInput(
+      active.quoteInfo.symbol === 'tBNB'
+        ? '0.0005'
+        : active.quoteInfo.category === 'STOCK_RWA'
+          ? '15'
+          : '250'
+    );
+  }, [active?.launcher]);
 
   useEffect(() => {
-    let cancelled = false;
-    if (!active?.launched || !isDeployedAddress(active.pool)) {
+    if (!active || !active.launched || !isDeployedAddress(active.pool)) {
       setSwaps([]);
       return;
     }
-    fetchPoolSwaps(active.pool).then((rows) => {
-      if (!cancelled) setSwaps(rows);
+    let cancelled = false;
+    fetchPoolSwaps(active.pool).then((list) => {
+      if (!cancelled) setSwaps(list);
     });
     return () => {
       cancelled = true;
     };
-  }, [active?.pool, active?.tradeCount, active?.launched]);
+  }, [active?.pool, active?.launched, active?.tradeCount]);
 
   useEffect(() => {
-    let cancelled = false;
-    if (!active?.launched || !account || !isDeployedAddress(active.token)) {
+    if (!active || !active.launched || !account || !isDeployedAddress(active.token)) {
       setUserTokenBal(0n);
       return;
     }
+    let cancelled = false;
     publicClient
       .readContract({
         address: active.token,
@@ -159,85 +167,103 @@ export function TerminalView({
 
   if (!active) {
     return (
-      <div className="poodfun-card rounded-3xl p-10 text-center space-y-2">
-        <Layers className="h-8 w-8 text-slate-500 mx-auto" />
-        <p className="text-sm font-medium text-white">No launches loaded yet</p>
-        <p className="text-xs text-slate-400">Deploy a Shielded Pool Launch or check your BSC Testnet connection.</p>
+      <div className="poodfun-card rounded-[16px] p-12 text-center space-y-3">
+        <Layers className="h-8 w-8 text-[#8391ae] mx-auto" />
+        <p className="text-sm font-medium text-[#f7f9ff]">No pools deployed yet</p>
+        <p className="text-xs text-[#8391ae]">Launch a Shielded Pool to open the live trading terminal.</p>
       </div>
     );
   }
 
-  const isExpired = !active.launched && nowSec !== null && BigInt(nowSec) >= active.saleDeadline;
   const remainingRaise = active.targetRaise > active.raised ? active.targetRaise - active.raised : 0n;
   const minTranche = active.targetRaise / 1000n > 0n ? active.targetRaise / 1000n : 1n;
+  const isExpired = !active.launched && nowSec !== null && BigInt(nowSec) >= active.saleDeadline;
+  const fillPct = active.launched
+    ? 100
+    : Math.min((Number(formatEther(active.raised)) / Math.max(Number(formatEther(active.targetRaise)), 1e-12)) * 100, 100);
 
   let parsedDeposit = 0n;
   try {
-    if (depositInput.trim()) parsedDeposit = parseEther(depositInput.trim());
+    if (depositInput.trim() && Number(depositInput) > 0) {
+      parsedDeposit = parseEther(depositInput.trim());
+    }
   } catch {
     parsedDeposit = 0n;
   }
   const exceedsRemaining = parsedDeposit > remainingRaise && remainingRaise > 0n;
   const clampedDeposit = parsedDeposit > remainingRaise ? remainingRaise : parsedDeposit;
-  const isBelowMinTranche =
-    !active.launched && clampedDeposit > 0n && clampedDeposit < minTranche && clampedDeposit !== remainingRaise;
+  const isBelowMinTranche = clampedDeposit > 0n && clampedDeposit < minTranche && clampedDeposit !== remainingRaise;
   const previewSlices =
-    !active.launched && clampedDeposit > 0n ? autoSliceDeposit(clampedDeposit, active.targetRaise) : [];
+    clampedDeposit > 0n && !isBelowMinTranche ? autoSliceDeposit(clampedDeposit, active.targetRaise) : [];
   const previewTokensOut =
-    !active.launched && clampedDeposit > 0n
+    clampedDeposit > 0n && !isBelowMinTranche
       ? previewCurveTokensLocal(active.raised, clampedDeposit, active.targetRaise, active.totalCurveTokensAllocated)
       : 0n;
 
+  let parsedSwapIn = 0n;
+  try {
+    if (swapInput.trim() && Number(swapInput) > 0) {
+      parsedSwapIn = parseEther(swapInput.trim());
+    }
+  } catch {
+    parsedSwapIn = 0n;
+  }
+
+  let estSwapOut = 0n;
+  if (active.launched && parsedSwapIn > 0n && active.reserveQuote > 0n && active.reserveToken > 0n) {
+    if (swapSide === 'BUY') {
+      const netQ = (parsedSwapIn * 9600n) / 10000n;
+      const inWithFee = netQ * 997n;
+      estSwapOut = (inWithFee * active.reserveToken) / (active.reserveQuote * 1000n + inWithFee);
+    } else {
+      const inWithFee = parsedSwapIn * 997n;
+      const grossQ = (inWithFee * active.reserveQuote) / (active.reserveToken * 1000n + inWithFee);
+      estSwapOut = (grossQ * 9600n) / 10000n;
+    }
+  }
+
   async function handleShieldedDeposit() {
-    if (!active || active.launched || isExpired) return;
-    if (clampedDeposit <= 0n || previewSlices.length === 0 || isBelowMinTranche) {
+    if (!active) return;
+    if (isExpired) {
       onNotify({
         tone: 'warning',
-        title: isBelowMinTranche ? 'Deposit below 0.1% minimum tranche' : 'Enter a valid LP deposit',
-        message: isBelowMinTranche
-          ? `Deposit at least ${formatExactDecimal(minTranche)} ${active.quoteInfo.symbol}, or click "Fill 100%" to close the remaining curve.`
-          : `Provide a positive ${active.quoteInfo.symbol} amount within the remaining target.`,
+        title: 'Fundraising window ended',
+        message: 'This pool reached its fundraising deadline. Depositors can refund from the Ghost Vault.',
+      });
+      return;
+    }
+    if (clampedDeposit <= 0n || isBelowMinTranche || previewSlices.length === 0) {
+      onNotify({
+        tone: 'warning',
+        title: 'Enter a valid LP deposit',
+        message: `Deposit at least ${formatExactDecimal(minTranche)} ${active.quoteInfo.symbol} (0.1% of target), or fill the remaining target.`,
       });
       return;
     }
 
     setDepositing(true);
     try {
-      const { walletClient, account: activeAcc } = await getConnectedWalletClient();
-      onAccountSynced(activeAcc);
+      const { walletClient, account: userAddr } = await getConnectedWalletClient();
+      onAccountSynced(userAddr);
 
-      // Pre-check wallet balance before wasting gas on ERC-20 approve()
-      const liveBal =
-        active.quoteToken === zeroAddress
-          ? await publicClient.getBalance({ address: activeAcc })
-          : ((await publicClient.readContract({
-              address: active.quoteToken,
-              abi: ERC20_FAUCET_ABI,
-              functionName: 'balanceOf',
-              args: [activeAcc],
-            })) as bigint);
-      if (liveBal < clampedDeposit) {
-        onNotify({
-          tone: 'warning',
-          title: `Insufficient ${active.quoteInfo.symbol} balance`,
-          message: `You need ${formatExactDecimal(clampedDeposit)} ${active.quoteInfo.symbol}, but your wallet holds ${fmtTokenWei(liveBal, 4)}.`,
-          hint: 'Open the Testnet Faucet in the top bar to mint free testnet quote pairs.',
-        });
-        return;
-      }
-
-      if (active.quoteToken !== zeroAddress) {
-        const currentAllow = (await publicClient.readContract({
+      const isNative = active.quoteToken.toLowerCase() === zeroAddress;
+      if (!isNative) {
+        const currentAllowance = (await publicClient.readContract({
           address: active.quoteToken,
           abi: ERC20_FAUCET_ABI,
           functionName: 'allowance',
-          args: [activeAcc, active.launcher],
+          args: [userAddr, active.launcher],
         })) as bigint;
 
-        if (currentAllow < clampedDeposit) {
+        if (currentAllowance < clampedDeposit) {
+          onNotify({
+            tone: 'info',
+            title: `Approve ${active.quoteInfo.symbol}`,
+            message: `Confirm the ${active.quoteInfo.symbol} approval in your wallet before depositing shielded LP.`,
+          });
           const appHash = await safeWriteContract({
             walletClient,
-            account: activeAcc,
+            account: userAddr,
             address: active.quoteToken,
             abi: ERC20_FAUCET_ABI,
             functionName: 'approve',
@@ -248,102 +274,72 @@ export function TerminalView({
       }
 
       const generated = previewSlices.map((amt) => ({
-        amt,
+        amount: amt,
         kp: createGhostNoteKeypair(),
       }));
 
+      const commitments = generated.map((g) => g.kp.commitment);
+      const amounts = generated.map((g) => g.amount);
+
       const hash = await safeWriteContract({
         walletClient,
-        account: activeAcc,
+        account: userAddr,
         address: active.launcher,
         abi: LAUNCHER_ABI,
         functionName: 'contributeShielded',
-        args: [
-          generated.map((g) => g.kp.commitment),
-          generated.map((g) => g.amt),
-        ],
-        value: active.quoteToken === zeroAddress ? clampedDeposit : 0n,
+        args: [commitments, amounts],
+        value: isNative ? clampedDeposit : 0n,
       });
 
       const rcpt = await waitForConfirmedReceipt(hash);
 
-      let firstNoteId: number | null = null;
-      let launchedVault: Address | undefined;
+      const minted: StoredGhostNote[] = [];
+      let cursor = 0;
       for (const log of rcpt.logs) {
         if (log.address.toLowerCase() !== active.launcher.toLowerCase()) continue;
         try {
           const dec = decodeEventLog({ abi: LAUNCHER_ABI, data: log.data, topics: log.topics });
-          if (dec.eventName === 'GhostTranchesCommitted') {
-            firstNoteId = Number(dec.args.firstNoteId);
-          } else if (dec.eventName === 'PoodfunPoolLaunched') {
-            launchedVault = dec.args.vault;
+          if (dec.eventName === 'ShieldedNoteCommitted') {
+            const match = generated[cursor];
+            cursor++;
+            if (match) {
+              minted.push({
+                id: `${active.launcher.toLowerCase()}-${dec.args.noteId.toString()}`,
+                launcher: active.launcher,
+                tokenName: active.name,
+                tokenSymbol: active.symbol,
+                quoteSymbol: active.quoteInfo.symbol,
+                noteId: Number(dec.args.noteId),
+                commitment: dec.args.commitment,
+                quoteAmountWei: dec.args.quoteAmount.toString(),
+                tokenAllocationWei: dec.args.tokenAllocation.toString(),
+                claimPrivateKey: match.kp.claimPrivateKey,
+                claimSigner: match.kp.claimSigner,
+                salt: match.kp.salt,
+                createdAt: Date.now(),
+              });
+            }
           }
         } catch {
-          // ignore
+          // skip unrelated event
         }
       }
 
-      if (firstNoteId === null) {
-        const onChainCount = Number(
-          await publicClient.readContract({ address: active.launcher, abi: LAUNCHER_ABI, functionName: 'noteCount' })
-        );
-        firstNoteId = Math.max(onChainCount - generated.length, 0);
+      if (minted.length > 0) {
+        const nextAll = addStoredNotes(minted);
+        onNotesUpdated(nextAll);
+        setLastMintedNotes(minted);
       }
 
-      // Read exact on-chain note allocations so stored notes are 100% immune to same-block ordering drift!
-      const exactOnChain = await Promise.all(
-        generated.map(async (g, idx) => {
-          const id = firstNoteId! + idx;
-          try {
-            const [, qAmt, tAlloc] = await publicClient.readContract({
-              address: active.launcher,
-              abi: LAUNCHER_ABI,
-              functionName: 'getNote',
-              args: [BigInt(id)],
-            });
-            return { id, qAmt, tAlloc };
-          } catch {
-            return { id, qAmt: g.amt, tAlloc: 0n };
-          }
-        })
-      );
-
-      const newStored: StoredGhostNote[] = generated.map((g, idx) => ({
-        id: `${active.launcher.toLowerCase()}:${exactOnChain[idx].id}`,
-        noteId: exactOnChain[idx].id,
-        launcher: active.launcher,
-        vault: launchedVault,
-        tokenName: active.name,
-        tokenSymbol: active.symbol,
-        quoteSymbol: active.quoteInfo.symbol,
-        quoteAmountWei: exactOnChain[idx].qAmt.toString(),
-        tokenAllocationWei: exactOnChain[idx].tAlloc.toString(),
-        commitment: g.kp.commitment,
-        salt: g.kp.salt,
-        signerPrivateKey: g.kp.signerPrivateKey,
-        signerAddress: g.kp.signerAddress,
-        createdAt: Date.now(),
-      }));
-
-      setLastMintedNotes(newStored);
-      const { merged, persisted } = addStoredNotes(newStored, notes);
-      onNotesUpdated(merged);
-
-      if (!persisted) {
-        downloadNotesReceipt(newStored, `poodfun-${active.symbol.toLowerCase()}-notes-BACKUP.json`);
-      }
-
-      const completed = Boolean(launchedVault);
+      const filledAll = clampedDeposit === remainingRaise;
       onNotify({
-        tone: persisted ? 'success' : 'warning',
-        title: completed
-          ? `${active.symbol} 100% Funded & Launched to V2 AMM!`
-          : `Committed ${newStored.length} Uniform Ghost Bearer Notes`,
-        message: persisted
-          ? completed
-            ? `200M ${active.symbol} + 100% LP quote seeded atomically to V2 Pool, and 800M locked in Flap TokenDock.`
-            : `Saved ${newStored.length} EIP-712 stealth bearer note(s) locally. Download your JSON receipt as backup!`
-          : 'Browser storage was full/restricted, so your Ghost Note receipt JSON was downloaded automatically. Keep that file safe!',
+        tone: 'success',
+        title: filledAll
+          ? `${active.symbol} Graduated to Live V2 AMM!`
+          : `Committed ${minted.length} Shielded Ghost Note(s)`,
+        message: filledAll
+          ? `100% LP target reached! 1B supply minted (200M V2 Pool burned LP + 800M TokenDock) & ${minted.length} stealth keys saved.`
+          : `Auto-sliced ${formatExactDecimal(clampedDeposit)} ${active.quoteInfo.symbol} into ${minted.length} uniform Ghost Bearer Notes. Back up your receipt below.`,
       });
       await onRefreshAll();
     } catch (err) {
@@ -353,71 +349,37 @@ export function TerminalView({
     }
   }
 
-  let parsedSwapIn = 0n;
-  try {
-    if (swapInput.trim()) parsedSwapIn = parseEther(swapInput.trim());
-  } catch {
-    parsedSwapIn = 0n;
-  }
-
-  const estSwapOut = useMemo(() => {
-    if (!active.launched || parsedSwapIn <= 0n || active.reserveToken <= 0n || active.reserveQuote <= 0n) return 0n;
-    if (swapSide === 'BUY') {
-      const tax = (parsedSwapIn * 400n) / 10000n;
-      const net = parsedSwapIn - tax;
-      return (net * active.reserveToken) / (active.reserveQuote + net);
-    } else {
-      const gross = (parsedSwapIn * active.reserveQuote) / (active.reserveToken + parsedSwapIn);
-      const tax = (gross * 400n) / 10000n;
-      return gross - tax;
-    }
-  }, [active.launched, active.reserveToken, active.reserveQuote, parsedSwapIn, swapSide]);
-
   async function handleSwap() {
-    if (!active || !active.launched || parsedSwapIn <= 0n) {
+    if (!active || !active.launched || !isDeployedAddress(active.pool)) return;
+    if (parsedSwapIn <= 0n) {
       onNotify({
         tone: 'warning',
-        title: 'Enter a valid swap size',
-        message: 'Input a positive trade amount before submitting.',
+        title: 'Enter trade amount',
+        message: `Enter a positive amount to ${swapSide === 'BUY' ? 'buy' : 'sell'} ${active.symbol}.`,
       });
       return;
     }
+
     setSwapping(true);
     try {
-      const { walletClient, account: activeAcc } = await getConnectedWalletClient();
-      onAccountSynced(activeAcc);
-      const minOut = estSwapOut > 0n ? ((estSwapOut * 95n) / 100n || 1n) : 1n;
+      const { walletClient, account: userAddr } = await getConnectedWalletClient();
+      onAccountSynced(userAddr);
+
+      const isNative = active.quoteToken.toLowerCase() === zeroAddress;
+      const minOut = (estSwapOut * BigInt(10000 - slippageBps)) / 10000n;
 
       if (swapSide === 'BUY') {
-        const liveBal =
-          active.quoteToken === zeroAddress
-            ? await publicClient.getBalance({ address: activeAcc })
-            : ((await publicClient.readContract({
-                address: active.quoteToken,
-                abi: ERC20_FAUCET_ABI,
-                functionName: 'balanceOf',
-                args: [activeAcc],
-              })) as bigint);
-        if (liveBal < parsedSwapIn) {
-          onNotify({
-            tone: 'warning',
-            title: `Insufficient ${active.quoteInfo.symbol} balance`,
-            message: `Your wallet holds ${fmtTokenWei(liveBal, 4)} ${active.quoteInfo.symbol}. Mint free quotes in the Testnet Faucet.`,
-          });
-          return;
-        }
-
-        if (active.quoteToken !== zeroAddress) {
-          const allow = (await publicClient.readContract({
+        if (!isNative) {
+          const allowance = (await publicClient.readContract({
             address: active.quoteToken,
             abi: ERC20_FAUCET_ABI,
             functionName: 'allowance',
-            args: [activeAcc, active.pool],
+            args: [userAddr, active.pool],
           })) as bigint;
-          if (allow < parsedSwapIn) {
+          if (allowance < parsedSwapIn) {
             const appHash = await safeWriteContract({
               walletClient,
-              account: activeAcc,
+              account: userAddr,
               address: active.quoteToken,
               abi: ERC20_FAUCET_ABI,
               functionName: 'approve',
@@ -426,47 +388,32 @@ export function TerminalView({
             await waitForConfirmedReceipt(appHash);
           }
         }
-        const hash = await safeWriteContract({
+        const txHash = await safeWriteContract({
           walletClient,
-          account: activeAcc,
+          account: userAddr,
           address: active.pool,
           abi: AMM_POOL_ABI,
-          functionName: 'swapBuy',
+          functionName: 'buy',
           args: [parsedSwapIn, minOut],
-          value: active.quoteToken === zeroAddress ? parsedSwapIn : 0n,
+          value: isNative ? parsedSwapIn : 0n,
         });
-        await waitForConfirmedReceipt(hash);
+        await waitForConfirmedReceipt(txHash);
         onNotify({
           tone: 'success',
           title: `Bought $${active.symbol} on Live V2 Pool`,
-          message: 'Swap confirmed! 4% trading tax dispatched live into PoodfunGhostVault (80%), Burn (15%), and Flap Commission (5%).',
+          message: `4% automatic tax routed live into PoodfunGhostVault (80% Vault · 15% Burn · 5% Flap).`,
         });
       } else {
-        const liveTok = (await publicClient.readContract({
-          address: active.token,
-          abi: ERC20_FAUCET_ABI,
-          functionName: 'balanceOf',
-          args: [activeAcc],
-        })) as bigint;
-        if (liveTok < parsedSwapIn) {
-          onNotify({
-            tone: 'warning',
-            title: `Insufficient $${active.symbol} balance`,
-            message: `Your wallet holds ${fmtTokenWei(liveTok, 2)} $${active.symbol}.`,
-          });
-          return;
-        }
-
-        const allow = (await publicClient.readContract({
+        const allowance = (await publicClient.readContract({
           address: active.token,
           abi: ERC20_FAUCET_ABI,
           functionName: 'allowance',
-          args: [activeAcc, active.pool],
+          args: [userAddr, active.pool],
         })) as bigint;
-        if (allow < parsedSwapIn) {
+        if (allowance < parsedSwapIn) {
           const appHash = await safeWriteContract({
             walletClient,
-            account: activeAcc,
+            account: userAddr,
             address: active.token,
             abi: ERC20_FAUCET_ABI,
             functionName: 'approve',
@@ -474,44 +421,53 @@ export function TerminalView({
           });
           await waitForConfirmedReceipt(appHash);
         }
-        const hash = await safeWriteContract({
+        const txHash = await safeWriteContract({
           walletClient,
-          account: activeAcc,
+          account: userAddr,
           address: active.pool,
           abi: AMM_POOL_ABI,
-          functionName: 'swapSell',
+          functionName: 'sell',
           args: [parsedSwapIn, minOut],
         });
-        await waitForConfirmedReceipt(hash);
+        await waitForConfirmedReceipt(txHash);
         onNotify({
           tone: 'success',
           title: `Sold $${active.symbol} for ${active.quoteInfo.symbol}`,
-          message: 'Sell confirmed and trading tax streamed directly into PoodfunGhostVault.',
+          message: `Swap settled on-chain and 4% tax accrued into PoodfunGhostVault.`,
         });
       }
+
       await onRefreshAll();
+      const freshSwaps = await fetchPoolSwaps(active.pool);
+      setSwaps(freshSwaps);
     } catch (err) {
-      onNotify(toUserNotice(err, 'V2 AMM swap failed'));
+      onNotify(toUserNotice(err, `V2 ${swapSide.toLowerCase()} failed`));
     } finally {
       setSwapping(false);
     }
   }
 
-  async function handleVaultRoleClaim(role: 'creator' | 'platform' | 'community') {
-    if (!active?.launched || claimingRole !== null) return;
+  async function handleVaultRoleClaim(role: 'creator' | 'community' | 'platform') {
+    if (!active || !isDeployedAddress(active.vault)) return;
     setClaimingRole(role);
     try {
-      const { walletClient, account: activeAcc } = await getConnectedWalletClient();
-      onAccountSynced(activeAcc);
-      const fn = role === 'creator' ? 'claimCreator' : role === 'platform' ? 'claimPlatform' : 'claimCommunityPool';
-      const args = role === 'platform' ? [] : [activeAcc];
+      const { walletClient, account: userAddr } = await getConnectedWalletClient();
+      onAccountSynced(userAddr);
+
+      const fnName =
+        role === 'creator'
+          ? 'claimCreatorPayout'
+          : role === 'community'
+            ? 'claimCommunityPayout'
+            : 'claimPlatformRevenue';
+
       const hash = await safeWriteContract({
         walletClient,
-        account: activeAcc,
+        account: userAddr,
         address: active.vault,
         abi: VAULT_ABI,
-        functionName: fn,
-        args,
+        functionName: fnName,
+        args: [userAddr],
       });
       await waitForConfirmedReceipt(hash);
       onNotify({
@@ -531,8 +487,10 @@ export function TerminalView({
   }
 
   const openPriceQuote = Number(formatEther(active.targetRaise)) / 200_000_000;
-  const spotQuote = Number(formatEther(active.spotPriceQuotePerToken));
+  const spotQuote = active.launched ? Number(formatEther(active.spotPriceQuotePerToken)) : openPriceQuote;
   const spotUsd = spotQuote * active.quoteInfo.priceUsd;
+  const openUsd = openPriceQuote * active.quoteInfo.priceUsd;
+  const priceDeltaPct = active.launched && openUsd > 0 ? ((spotUsd - openUsd) / openUsd) * 100 : 0;
   const mcapUsd = spotUsd * 1_000_000_000;
   const recoupPct =
     active.angelRecoupCap > 0n
@@ -550,10 +508,26 @@ export function TerminalView({
   const simNaiveDumpDrop = (1 - Math.pow(simPoolTokensM / (simPoolTokensM + 75), 2)) * 100;
   const simPoodfunMaxDrop = (1 - Math.pow(1 / 1.02, 2)) * 100;
 
+  const buyCount = swaps.filter((s) => s.isBuy).length;
+  const sellCount = swaps.length - buyCount;
+  const buyPct = swaps.length > 0 ? Math.round((buyCount / swaps.length) * 100) : 50;
+  const filteredSwaps = useMemo(() => {
+    const rev = [...swaps].reverse();
+    if (tradeSideFilter === 'BUY') return rev.filter((s) => s.isBuy);
+    if (tradeSideFilter === 'SELL') return rev.filter((s) => !s.isBuy);
+    return rev;
+  }, [swaps, tradeSideFilter]);
+
+  const payMaxBal =
+    swapSide === 'BUY' ? balances[active.quoteInfo.symbol] ?? 0n : userTokenBal;
+
+  const contractAddr = active.launched ? active.token : active.launcher;
+  const activeNotesCount = notes.filter((n) => n.launcher.toLowerCase() === active.launcher.toLowerCase()).length;
+
   return (
-    <div className="space-y-5">
-      {/* Compact Launch Switcher Strip */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+    <div className="space-y-3">
+      {/* Compact Market Switcher Pills */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
         {launches.map((l) => {
           const isCur = l.launcher.toLowerCase() === active.launcher.toLowerCase();
           return (
@@ -561,167 +535,195 @@ export function TerminalView({
               key={l.launcher}
               type="button"
               onClick={() => onSelectLaunch(l.launcher)}
-              className={`shrink-0 inline-flex items-center gap-2 rounded-2xl border px-3 py-1.5 text-xs font-medium transition ${
+              className={`shrink-0 inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
                 isCur
-                  ? 'border-emerald-400/55 bg-emerald-400/12 text-white'
-                  : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                  ? 'border-[#52e3be]/50 bg-[#222c45] text-[#f7f9ff]'
+                  : 'border-[#27324a] bg-[#121827] text-[#8391ae] hover:border-[#3d4e70] hover:text-[#f7f9ff]'
               }`}
             >
               <TokenAvatar
                 src={l.image}
                 symbol={l.symbol}
                 accent={l.accent}
-                sizeClass="h-5 w-5"
-                roundedClass="rounded-md"
-                textClass="text-[8px]"
+                sizeClass="h-4 w-4"
+                roundedClass="rounded-full"
+                textClass="text-[7px]"
               />
-              <span className={`h-1.5 w-1.5 rounded-full ${l.launched ? 'bg-emerald-400' : 'bg-sky-400'}`} />
               <span className="font-semibold">${l.symbol}</span>
-              <span className="text-[10px] text-slate-400">/ {l.quoteInfo.symbol}</span>
+              <span className="inline-flex items-center gap-1 text-[10px] text-[#8391ae]">
+                <QuoteLogo symbol={l.quoteInfo.symbol} size={13} />
+                {l.quoteInfo.symbol}
+              </span>
             </button>
           );
         })}
       </div>
 
-      {/* Active Launch Header */}
-      <div className="poodfun-card rounded-3xl p-5 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5 min-w-0">
-          <TokenAvatar
-            src={active.image}
-            symbol={active.symbol}
-            accent={active.accent}
-            sizeClass="h-14 w-14"
-            roundedClass="rounded-2xl"
-            textClass="text-base"
-          />
+      {/* 1. Compact Sticky-Style Pair HUD Header Bar (exact usepod.fun 66px HUD anatomy) */}
+      <div className="poodfun-card rounded-[14px] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-4">
+        {/* Left Identity Cluster */}
+        <div className="flex items-center gap-3 min-w-0">
+          {onBackToDiscover && (
+            <button
+              type="button"
+              onClick={onBackToDiscover}
+              aria-label="Back to Discover"
+              className="h-8 w-8 rounded-lg border border-[#27324a] bg-[#0b101b] text-[#bcc6dc] hover:border-[#3d4e70] hover:text-[#f7f9ff] inline-flex items-center justify-center shrink-0 transition-colors"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+          )}
+
+          <div className="relative shrink-0">
+            <TokenAvatar
+              src={active.image}
+              symbol={active.symbol}
+              accent={active.accent}
+              sizeClass="h-[42px] w-[42px]"
+              roundedClass="rounded-xl"
+              textClass="text-xs"
+            />
+            <span
+              title={`${active.quoteInfo.name} (${active.quoteInfo.symbol})`}
+              className="absolute -bottom-1 -right-1 rounded-full ring-2 ring-[#121827] bg-[#121827]"
+            >
+              <QuoteLogo symbol={active.quoteInfo.symbol} size={18} />
+            </span>
+          </div>
+
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-xl font-bold text-white">{active.name}</h2>
-              <span className="font-mono-num text-sm text-slate-400">${active.symbol}</span>
-              <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] font-medium text-sky-300 border border-sky-400/25">
-                Pair: {active.quoteInfo.symbol}
-              </span>
+              <h2 className="text-[18px] font-semibold tracking-[-0.025em] text-[#f7f9ff] leading-none">
+                {active.symbol}{' '}
+                <span className="text-[#8391ae] font-normal text-[14px]">/{active.quoteInfo.symbol}</span>
+              </h2>
               <span
-                className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium border ${
+                className={`inline-flex items-center gap-1 h-[22px] rounded-full px-2.5 text-[11px] font-semibold ${
                   active.launched
-                    ? 'bg-emerald-400/15 text-emerald-300 border-emerald-400/30'
+                    ? 'bg-[#48dfa8]/14 text-[#48dfa8]'
                     : isExpired
-                      ? 'bg-amber-400/15 text-amber-200 border-amber-400/30'
-                      : 'bg-sky-400/15 text-sky-300 border-sky-400/30'
+                      ? 'bg-[#fbbf24]/14 text-[#fbbf24]'
+                      : 'bg-[#5cc8f5]/14 text-[#5cc8f5]'
                 }`}
               >
-                {active.launched ? 'Live on V2 AMM' : isExpired ? 'Expired · Refundable' : 'Shielded Curve Open'}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  const ca = active.launched ? active.token : active.launcher;
-                  navigator.clipboard?.writeText(ca).catch(() => {});
-                  setCopiedCa(true);
-                  setTimeout(() => setCopiedCa(false), 1600);
-                }}
-                className="inline-flex items-center gap-1 rounded-full border border-slate-700/80 bg-slate-900/90 px-2.5 py-0.5 font-mono-num text-[10px] text-slate-300 hover:border-emerald-400/40 hover:text-emerald-200 transition"
-              >
-                {copiedCa ? (
+                {active.launched ? (
                   <>
-                    <Check className="h-3 w-3 text-emerald-400" /> Copied CA
+                    <CheckCircle2 className="h-3 w-3" /> Graduated
+                  </>
+                ) : isExpired ? (
+                  <>
+                    <Clock className="h-3 w-3" /> Expired
                   </>
                 ) : (
                   <>
-                    <Copy className="h-3 w-3" /> CA: {shortAddr(active.launched ? active.token : active.launcher, 5, 4)}
+                    <span className="inline-block w-5 h-1.5 rounded-full bg-[#0b101b] overflow-hidden mr-0.5">
+                      <span
+                        className="block h-full bg-[#5cc8f5] rounded-full"
+                        style={{ width: `${Math.max(fillPct, 8)}%` }}
+                      />
+                    </span>
+                    Curve {fillPct.toFixed(0)}%
                   </>
                 )}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 mt-1 text-[11.5px] text-[#8391ae]">
+              <span className="truncate max-w-[160px]">{active.name}</span>
+              <span>·</span>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(contractAddr).catch(() => {});
+                  setCopiedCa(true);
+                  setTimeout(() => setCopiedCa(false), 1600);
+                }}
+                className="inline-flex items-center gap-1 font-mono-num text-[#bcc6dc] hover:text-[#f7f9ff] transition-colors"
+              >
+                {shortAddr(contractAddr, 5, 4)}
+                {copiedCa ? <Check className="h-3 w-3 text-[#48dfa8]" /> : <Copy className="h-3 w-3" />}
               </button>
               {active.twitter && (
-                <a
-                  href={active.twitter}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-white"
-                  aria-label="X / Twitter"
-                >
-                  <Twitter className="h-3.5 w-3.5" />
+                <a href={active.twitter} target="_blank" rel="noreferrer" className="hover:text-[#f7f9ff]">
+                  <Twitter className="h-3 w-3" />
                 </a>
               )}
               {active.telegram && (
-                <a
-                  href={active.telegram}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-white"
-                  aria-label="Telegram"
-                >
-                  <Send className="h-3.5 w-3.5" />
+                <a href={active.telegram} target="_blank" rel="noreferrer" className="hover:text-[#f7f9ff]">
+                  <Send className="h-3 w-3" />
                 </a>
               )}
               {active.website && (
-                <a
-                  href={active.website}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-white"
-                  aria-label="Website"
-                >
-                  <Globe className="h-3.5 w-3.5" />
+                <a href={active.website} target="_blank" rel="noreferrer" className="hover:text-[#f7f9ff]">
+                  <Globe className="h-3 w-3" />
                 </a>
               )}
             </div>
-            <p className="text-xs text-slate-400 mt-0.5 truncate max-w-2xl">{active.tagline}</p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-4 text-xs">
-          {active.launched ? (
-            <>
-              <div>
-                <p className="text-[10px] uppercase text-slate-500">Price (USD)</p>
-                <p className="font-mono-num text-base font-bold text-white">{formatUsdPrice(spotUsd)}</p>
-              </div>
-              <div>
-                <p className="text-[10px] uppercase text-slate-500">Live FDV</p>
-                <p className="font-mono-num text-base font-bold text-emerald-300">${fmtCompact(mcapUsd, 2)}</p>
-              </div>
-              <div>
-                <p className="text-[10px] uppercase text-slate-500">V2 Liquidity</p>
-                <p className="font-mono-num text-base font-bold text-white">
-                  {fmtTokenWei(active.reserveQuote, 4)} {active.quoteInfo.symbol}
-                </p>
-              </div>
-              <div>
-                <p className="text-[10px] uppercase text-slate-500">Vault Tax Rev</p>
-                <p className="font-mono-num text-base font-bold text-sky-300">
-                  {fmtTokenWei(active.totalRevenue, 5)} {active.quoteInfo.symbol}
-                </p>
-              </div>
-            </>
-          ) : (
-            <>
-              <div>
-                <p className="text-[10px] uppercase text-slate-500">Shielded Raised</p>
-                <p className="font-mono-num text-base font-bold text-emerald-300">
-                  {fmtTokenWei(active.raised, 4)} / {fmtTokenWei(active.targetRaise, 4)} {active.quoteInfo.symbol}
-                </p>
-              </div>
-              <div>
-                <p className="text-[10px] uppercase text-slate-500">Ghost Notes</p>
-                <p className="font-mono-num text-base font-bold text-white">{active.noteCount}</p>
-              </div>
-            </>
-          )}
+        {/* Center Price + Right KPI Strip (exact usepod.fun horizontal rhythm) */}
+        <div className="flex flex-wrap items-center gap-5">
+          <div className="sm:border-l sm:border-[#27324a] sm:pl-4">
+            <p className="text-[20px] font-semibold tracking-[-0.025em] tabular-nums text-[#f7f9ff] leading-tight">
+              {formatUsdPrice(spotUsd)}
+            </p>
+            <p
+              className={`text-[11.5px] font-medium tabular-nums ${
+                !active.launched ? 'text-[#5cc8f5]' : priceDeltaPct >= 0 ? 'text-[#48dfa8]' : 'text-[#fb7185]'
+              }`}
+            >
+              {active.launched
+                ? `${priceDeltaPct >= 0 ? '+' : ''}${priceDeltaPct.toFixed(2)}% vs open`
+                : 'Projected V2 open'}
+            </p>
+          </div>
+
+          <dl className="flex flex-wrap items-center gap-5 text-xs tabular-nums">
+            <div>
+              <dt className="text-[11px] text-[#8391ae]">Market cap</dt>
+              <dd className="text-[13.5px] font-semibold text-[#f7f9ff]">${fmtCompact(mcapUsd, 1)}</dd>
+            </div>
+            <div>
+              <dt className="text-[11px] text-[#8391ae]">{active.launched ? 'V2 Liquidity' : 'Shielded LP'}</dt>
+              <dd className="text-[13.5px] font-semibold text-[#f7f9ff] inline-flex items-center gap-1">
+                <QuoteLogo symbol={active.quoteInfo.symbol} size={13} />
+                {fmtTokenWei(active.launched ? active.reserveQuote : active.raised, 3)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[11px] text-[#8391ae]">Anti-Dump</dt>
+              <dd className="text-[13.5px] font-semibold text-[#48dfa8]">&le;2.0%/24h</dd>
+            </div>
+            <div>
+              <dt className="text-[11px] text-[#8391ae]">Tax</dt>
+              <dd className="text-[13.5px] font-semibold text-[#f7f9ff]">4.0%</dd>
+            </div>
+            <div>
+              <dt className="text-[11px] text-[#8391ae]">Quote</dt>
+              <dd className="text-[13.5px] font-semibold text-[#f7f9ff] inline-flex items-center gap-1">
+                <QuoteLogo symbol={active.quoteInfo.symbol} size={14} />
+                ${active.quoteInfo.priceUsd}
+              </dd>
+            </div>
+          </dl>
+
           <a
             href={`${BSCSCAN_BASE}/address/${active.launched ? active.vault : active.launcher}`}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-slate-300 hover:border-emerald-400/40 hover:text-emerald-200 transition"
+            title="View on BscScan Testnet"
+            className="h-8 px-2.5 rounded-lg border border-[#27324a] bg-[#0b101b] text-[11px] text-[#bcc6dc] hover:border-[#3d4e70] hover:text-[#f7f9ff] inline-flex items-center gap-1 transition-colors"
           >
-            Explorer <ExternalLink className="h-3 w-3" />
+            BscScan <ExternalLink className="h-3 w-3" />
           </a>
         </div>
       </div>
 
-      {/* Main Split Workspace */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        <div className="lg:col-span-8 space-y-5">
+      {/* 2. Pro 2-Column Trading Terminal Workspace (minmax(0,1fr) + 356px right rail) */}
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_356px] gap-3 items-start">
+        {/* LEFT MAIN COLUMN: Chart + Tabbed Activity / Protocol Intelligence Panel */}
+        <div className="space-y-3 min-w-0">
           {!active.launched ? (
             <>
               <VirtualCurveChart
@@ -731,43 +733,47 @@ export function TerminalView({
                 quoteSymbol={active.quoteInfo.symbol}
               />
 
-              <div className="poodfun-card rounded-3xl p-5 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="text-sm font-semibold text-white">Committed Ghost Bearer Notes (On-Chain)</h3>
-                    <p className="text-[11px] text-slate-400">
-                      Only cryptographic EIP-712 commitments and uniform tranches are stored on-chain.
-                    </p>
+              {/* Committed Ghost Bearer Notes Table */}
+              <div className="poodfun-card rounded-[14px] overflow-hidden">
+                <div className="flex items-center justify-between px-4 py-3 border-b border-[#27324a]">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[13px] font-semibold text-[#f7f9ff]">
+                      Committed Ghost Bearer Notes
+                    </span>
+                    <span className="rounded-md bg-[#222c45] px-1.5 py-0.5 font-mono-num text-[11px] text-[#52e3be]">
+                      {active.noteCount}
+                    </span>
                   </div>
-                  <span className="font-mono-num text-xs text-emerald-300">
-                    {active.noteCount > 24 ? `Showing 24 of ${active.noteCount}` : `${active.noteCount} Notes`}
-                  </span>
+                  <span className="text-[11px] text-[#8391ae]">EIP-712 commitments · zero donor link</span>
                 </div>
 
                 {active.notes.length === 0 ? (
-                  <p className="text-xs text-slate-500 py-4 text-center">
-                    No tranches committed yet. Be the earliest donor on the virtual curve!
+                  <p className="text-xs text-[#8391ae] py-8 text-center">
+                    No tranches committed yet. Be the earliest shielded LP donor on the curve!
                   </p>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
-                      <thead className="text-[10px] uppercase tracking-wider text-slate-500 border-b border-slate-800">
+                      <thead className="text-[11px] text-[#8391ae] border-b border-[#27324a] bg-[#0e1422]">
                         <tr>
-                          <th className="py-2 pr-3">Note ID</th>
-                          <th className="py-2 pr-3">Stealth Commitment Hash</th>
-                          <th className="py-2 pr-3 text-right">LP Tranche</th>
-                          <th className="py-2 text-right">Curve Tokens</th>
+                          <th className="py-2 pl-4 pr-3 font-medium">Note</th>
+                          <th className="py-2 px-3 font-medium">Stealth Commitment Hash</th>
+                          <th className="py-2 px-3 text-right font-medium">LP Tranche</th>
+                          <th className="py-2 pl-3 pr-4 text-right font-medium">Curve Allocation</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-800/70 font-mono-num">
+                      <tbody className="divide-y divide-[#27324a]/60 font-mono-num">
                         {active.notes.map((n) => (
-                          <tr key={n.noteId} className="hover:bg-white/[0.02]">
-                            <td className="py-2.5 pr-3 text-emerald-300">#{n.noteId}</td>
-                            <td className="py-2.5 pr-3 text-slate-300">{shortAddr(n.commitment, 12, 8)}</td>
-                            <td className="py-2.5 pr-3 text-right text-white">
-                              {fmtTokenWei(n.quoteAmount, 4)} {active.quoteInfo.symbol}
+                          <tr key={n.noteId} className="hover:bg-[#192135] transition-colors">
+                            <td className="py-2 pl-4 pr-3 text-[#52e3be]">#{n.noteId}</td>
+                            <td className="py-2 px-3 text-[#bcc6dc]">{shortAddr(n.commitment, 12, 8)}</td>
+                            <td className="py-2 px-3 text-right text-[#f7f9ff]">
+                              <span className="inline-flex items-center gap-1 justify-end">
+                                <QuoteLogo symbol={active.quoteInfo.symbol} size={13} />
+                                {fmtTokenWei(n.quoteAmount, 4)} {active.quoteInfo.symbol}
+                              </span>
                             </td>
-                            <td className="py-2.5 text-right text-sky-300">
+                            <td className="py-2 pl-3 pr-4 text-right text-[#5cc8f5]">
                               {fmtTokenWei(n.tokenAllocation, 2)} {active.symbol}
                             </td>
                           </tr>
@@ -789,99 +795,239 @@ export function TerminalView({
                 launchedAt={active.launchedAt}
               />
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="poodfun-card rounded-3xl p-5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
-                      <Shield className="h-4 w-4 shrink-0" />
-                      All-800M Liquidity Guard (&le;2% / 24h)
-                    </span>
-                    <span className="font-mono-num text-[11px] text-slate-400 shrink-0">+25% Upper Clamp</span>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2.5 text-xs">
-                    <div className="rounded-2xl bg-slate-950/65 border border-slate-800/80 p-3">
-                      <p className="text-[10px] uppercase text-slate-500">Live V2 Pool Tokens</p>
-                      <p className="font-mono-num font-bold text-white mt-0.5">
-                        {fmtTokenWei(active.reserveToken, 2)}
-                      </p>
-                    </div>
-                    <div className="rounded-2xl bg-slate-950/65 border border-slate-800/80 p-3">
-                      <p className="text-[10px] uppercase text-slate-500">Epoch Global Cap</p>
-                      <p className="font-mono-num font-bold text-emerald-300 mt-0.5">
-                        {fmtTokenWei(active.epochGlobalCap, 2)}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="rounded-2xl bg-slate-950/75 border border-slate-800/80 p-3.5 space-y-2">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-300 font-medium">$10M MCAP Stress Simulator</span>
-                      <span className="font-mono-num text-sky-300">
-                        Pool Depth: {simPoolDepthPct}% ({simPoolTokensM.toFixed(1)}M)
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      aria-label="Simulate live V2 pool token depth percentage"
-                      min={2}
-                      max={100}
-                      value={simPoolDepthPct}
-                      onChange={(e) => setSimPoolDepthPct(Number(e.target.value))}
-                      className="w-full accent-emerald-400 cursor-pointer"
-                    />
-                    <div className="grid grid-cols-2 gap-2 text-[11px] pt-1">
-                      <div className="rounded-xl bg-rose-950/35 border border-rose-500/20 px-2.5 py-2">
-                        <p className="text-rose-300 font-medium">Standard 10% Cliff</p>
-                        <p className="font-mono-num font-bold text-rose-200">-{simNaiveDumpDrop.toFixed(1)}% Crash</p>
-                      </div>
-                      <div className="rounded-xl bg-emerald-950/35 border border-emerald-400/25 px-2.5 py-2">
-                        <p className="text-emerald-300 font-medium">Poodfun &le;2% Guard ({simPoodfunCapM.toFixed(2)}M)</p>
-                        <p className="font-mono-num font-bold text-emerald-200">-{simPoodfunMaxDrop.toFixed(2)}% Max Impact</p>
-                      </div>
-                    </div>
+              {/* Bottom Tabbed Terminal Activity & Protocol Intelligence Panel */}
+              <div className="poodfun-card rounded-[14px] overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[#27324a]">
+                  <div className="flex items-center gap-1 overflow-x-auto">
+                    {(
+                      [
+                        ['trades', 'Trades', swaps.length],
+                        ['guard', 'Liquidity Guard', '≤2%'],
+                        ['vault', '2-Phase Vault', active.isPhase2AutoSunset ? 'P2' : 'P1'],
+                        ['dock', 'TokenDock', '800M'],
+                        ['disclosure', 'Flap Spec', null],
+                      ] as const
+                    ).map(([k, lbl, badge]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => setBottomTab(k)}
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.5px] font-medium whitespace-nowrap transition-colors ${
+                          bottomTab === k
+                            ? 'bg-[#222c45] text-[#f7f9ff]'
+                            : 'text-[#8391ae] hover:text-[#bcc6dc]'
+                        }`}
+                      >
+                        {lbl}
+                        {badge !== null && (
+                          <span className="font-mono-num text-[10.5px] text-[#8391ae]">{badge}</span>
+                        )}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
-                <div className="poodfun-card rounded-3xl p-5 space-y-3 flex flex-col justify-between">
-                  <div className="space-y-3">
+                {/* TAB 1: Dense Tape Trades Table (exact usepod.fun 28px-row tape) */}
+                {bottomTab === 'trades' && (
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[#27324a]/70 bg-[#0e1422]">
+                      <div className="inline-flex items-center rounded-lg border border-[#27324a] bg-[#0b101b] p-0.5 text-[11px] font-medium">
+                        {(['ALL', 'BUY', 'SELL'] as const).map((side) => (
+                          <button
+                            key={side}
+                            type="button"
+                            onClick={() => setTradeSideFilter(side)}
+                            className={`rounded-md px-2.5 py-1 transition-colors ${
+                              tradeSideFilter === side
+                                ? 'bg-[#222c45] text-[#f7f9ff]'
+                                : 'text-[#8391ae] hover:text-[#bcc6dc]'
+                            }`}
+                          >
+                            {side === 'ALL' ? 'Both' : side === 'BUY' ? 'Buys' : 'Sells'}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center gap-2 font-mono-num text-[11px]">
+                        <span className="text-[#8391ae]">{swaps.length} swaps</span>
+                        <span className="text-[#27324a]">·</span>
+                        <span className="text-[#48dfa8]">{buyPct}%</span>
+                        <span className="text-[#8391ae]">/</span>
+                        <span className="text-[#fb7185]">{100 - buyPct}%</span>
+                      </div>
+                    </div>
+
+                    {filteredSwaps.length === 0 ? (
+                      <p className="text-xs text-[#8391ae] py-8 text-center">
+                        No swaps matching this filter yet. Execute a trade on the right to see live on-chain logs!
+                      </p>
+                    ) : (
+                      <div className="overflow-x-auto max-h-[360px] overflow-y-auto">
+                        <table className="w-full text-left text-[12px]">
+                          <thead className="sticky top-0 text-[11px] text-[#8391ae] border-b border-[#27324a] bg-[#0e1422]">
+                            <tr>
+                              <th className="py-2 pl-4 pr-2 font-medium">Type</th>
+                              <th className="py-2 px-2 text-right font-medium">Value (USD)</th>
+                              <th className="py-2 px-2 text-right font-medium">{active.quoteInfo.symbol}</th>
+                              <th className="py-2 px-2 text-right font-medium">{active.symbol}</th>
+                              <th className="py-2 px-2 font-medium">Trader</th>
+                              <th className="py-2 pl-2 pr-4 text-right font-medium">Tx</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#27324a]/50 font-mono-num">
+                            {filteredSwaps.slice(0, 25).map((s) => {
+                              const usdVal = Number(formatEther(s.quoteDelta)) * active.quoteInfo.priceUsd;
+                              return (
+                                <tr key={`${s.txHash}-${s.logIndex}`} className="hover:bg-[#192135] transition-colors">
+                                  <td className="py-2 pl-4 pr-2">
+                                    <span
+                                      className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                        s.isBuy
+                                          ? 'bg-[#48dfa8]/14 text-[#48dfa8]'
+                                          : 'bg-[#fb7185]/14 text-[#fb7185]'
+                                      }`}
+                                    >
+                                      {s.isBuy ? 'Buy' : 'Sell'}
+                                    </span>
+                                  </td>
+                                  <td
+                                    className={`py-2 px-2 text-right font-medium ${
+                                      s.isBuy ? 'text-[#48dfa8]' : 'text-[#fb7185]'
+                                    }`}
+                                  >
+                                    ${fmtCompact(usdVal, 2)}
+                                  </td>
+                                  <td className="py-2 px-2 text-right text-[#f7f9ff]">
+                                    <span className="inline-flex items-center gap-1 justify-end">
+                                      <QuoteLogo symbol={active.quoteInfo.symbol} size={12} />
+                                      {fmtTokenWei(s.quoteDelta, 4)}
+                                    </span>
+                                  </td>
+                                  <td className="py-2 px-2 text-right text-[#bcc6dc]">{fmtTokenWei(s.tokenDelta, 1)}</td>
+                                  <td className="py-2 px-2 text-[#8391ae]">{shortAddr(s.trader, 5, 4)}</td>
+                                  <td className="py-2 pl-2 pr-4 text-right">
+                                    <a
+                                      href={`${BSCSCAN_BASE}/tx/${s.txHash}`}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="text-[#5cc8f5] hover:underline"
+                                    >
+                                      {shortAddr(s.txHash, 5, 4)}
+                                    </a>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* TAB 2: All-800M Liquidity Guard + $10M Stress Simulator */}
+                {bottomTab === 'guard' && (
+                  <div className="p-4 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#52e3be]">
+                        <Shield className="h-4 w-4" />
+                        All-800M TokenDock Liquidity Guard (&le;2.00% of Live Synced V2 Pool / 24h)
+                      </span>
+                      <span className="font-mono-num text-[11px] text-[#8391ae]">+25% Upper Clamp · Anti-Flash-Loan</span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                      <div className="rounded-xl bg-[#0b101b] border border-[#27324a] p-3">
+                        <p className="text-[10.5px] text-[#8391ae]">Live V2 Pool Tokens</p>
+                        <p className="font-mono-num text-base font-semibold text-[#f7f9ff] mt-0.5">
+                          {fmtTokenWei(active.reserveToken, 2)}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-[#0b101b] border border-[#27324a] p-3">
+                        <p className="text-[10.5px] text-[#8391ae]">24h Global Claim Ceiling</p>
+                        <p className="font-mono-num text-base font-semibold text-[#48dfa8] mt-0.5">
+                          {fmtTokenWei(active.epochGlobalCap, 2)}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-[#0b101b] border border-[#27324a] p-3">
+                        <p className="text-[10.5px] text-[#8391ae]">Epoch Remaining Quota</p>
+                        <p className="font-mono-num text-base font-semibold text-[#5cc8f5] mt-0.5">
+                          {fmtTokenWei(active.epochRemaining, 2)}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl bg-[#0b101b] border border-[#27324a] p-4 space-y-2.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-[#f7f9ff] font-medium">$10M MCAP Dump Stress Simulator</span>
+                        <span className="font-mono-num text-[#5cc8f5]">
+                          Pool Depth: {simPoolDepthPct}% ({simPoolTokensM.toFixed(1)}M {active.symbol})
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Simulate live V2 pool token depth percentage"
+                        min={2}
+                        max={100}
+                        value={simPoolDepthPct}
+                        onChange={(e) => setSimPoolDepthPct(Number(e.target.value))}
+                        className="w-full accent-[#52e3be] cursor-pointer"
+                      />
+                      <div className="grid grid-cols-2 gap-2.5 text-xs pt-1">
+                        <div className="rounded-lg bg-[#fb7185]/10 border border-[#fb7185]/25 px-3 py-2">
+                          <p className="text-[#fb7185] text-[11px]">Standard 10% Vesting Cliff</p>
+                          <p className="font-mono-num font-bold text-[#fda4af] mt-0.5">-{simNaiveDumpDrop.toFixed(1)}% Crash</p>
+                        </div>
+                        <div className="rounded-lg bg-[#48dfa8]/10 border border-[#48dfa8]/25 px-3 py-2">
+                          <p className="text-[#48dfa8] text-[11px]">Poodfun &le;2% Guard ({simPoodfunCapM.toFixed(2)}M)</p>
+                          <p className="font-mono-num font-bold text-[#9af4d8] mt-0.5">-{simPoodfunMaxDrop.toFixed(2)}% Max Impact</p>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB 3: 2-Phase Auto-Sunset Vault */}
+                {bottomTab === 'vault' && (
+                  <div className="p-4 space-y-4">
                     <div className="flex items-center justify-between">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-300">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5cc8f5]">
                         <Flame className="h-4 w-4" />
-                        2-Phase Auto-Sunset Vault
+                        2-Phase Auto-Sunset Tax Vault (60/35/5 &rarr; 45/50/5 at 1.5&times;)
                       </span>
                       <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                           active.isPhase2AutoSunset
-                            ? 'bg-emerald-400/15 text-emerald-300'
-                            : 'bg-sky-400/15 text-sky-300'
+                            ? 'bg-[#48dfa8]/14 text-[#48dfa8]'
+                            : 'bg-[#5cc8f5]/14 text-[#5cc8f5]'
                         }`}
                       >
-                        {active.isPhase2AutoSunset ? 'Phase 2 · Active' : 'Phase 1 · Recouping'}
+                        {active.isPhase2AutoSunset ? 'Phase 2 · Auto-Sunset Live' : 'Phase 1 · Recouping LP'}
                       </span>
                     </div>
 
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-xs">
-                        <span className="text-slate-400">Ghost Angel 1.5× Recoupment</span>
-                        <span className="font-mono-num text-white font-semibold">{recoupPct.toFixed(2)}%</span>
+                        <span className="text-[#8391ae]">Ghost Angel 1.5&times; Principal Recoupment</span>
+                        <span className="font-mono-num text-[#f7f9ff] font-semibold">{recoupPct.toFixed(2)}%</span>
                       </div>
-                      <div className="h-2 rounded-full bg-slate-900 overflow-hidden border border-slate-800">
+                      <div className="h-2 rounded-full bg-[#0b101b] overflow-hidden border border-[#27324a]">
                         <div
-                          className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-sky-400"
-                          style={{ width: `${recoupPct}%` }}
+                          className="h-full rounded-full bg-gradient-to-r from-[#52e3be] to-[#5cc8f5]"
+                          style={{ width: `${Math.max(recoupPct, 2)}%` }}
                         />
                       </div>
-                      <p className="font-mono-num text-[11px] text-slate-400">
+                      <p className="font-mono-num text-[11px] text-[#8391ae]">
                         {fmtTokenWei(active.angelPoolAccrued, 5)} / {fmtTokenWei(active.angelRecoupCap, 5)}{' '}
                         {active.quoteInfo.symbol}
                       </p>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 text-[11px]">
-                      <div className="rounded-xl bg-slate-950/65 border border-slate-800/75 px-3 py-2">
-                        <p className="text-slate-500">Creator Unclaimed</p>
-                        <p className="font-mono-num font-semibold text-white">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                      <div className="rounded-xl bg-[#0b101b] border border-[#27324a] p-3">
+                        <p className="text-[10.5px] text-[#8391ae]">Creator Unclaimed Tax Revenue</p>
+                        <p className="font-mono-num text-sm font-semibold text-[#f7f9ff] mt-0.5 inline-flex items-center gap-1.5">
+                          <QuoteLogo symbol={active.quoteInfo.symbol} size={14} />
                           {fmtTokenWei(
                             active.creatorRevenueAccrued > active.creatorRevenueClaimed
                               ? active.creatorRevenueAccrued - active.creatorRevenueClaimed
@@ -891,9 +1037,10 @@ export function TerminalView({
                           {active.quoteInfo.symbol}
                         </p>
                       </div>
-                      <div className="rounded-xl bg-slate-950/65 border border-slate-800/75 px-3 py-2">
-                        <p className="text-slate-500">Community / Platform Unclaimed</p>
-                        <p className="font-mono-num font-semibold text-sky-300">
+                      <div className="rounded-xl bg-[#0b101b] border border-[#27324a] p-3">
+                        <p className="text-[10.5px] text-[#8391ae]">Community / Platform Unclaimed</p>
+                        <p className="font-mono-num text-sm font-semibold text-[#5cc8f5] mt-0.5 inline-flex items-center gap-1.5">
+                          <QuoteLogo symbol={active.quoteInfo.symbol} size={14} />
                           {fmtTokenWei(
                             (active.communityRevenueAccrued > active.communityRevenueClaimed
                               ? active.communityRevenueAccrued - active.communityRevenueClaimed
@@ -907,162 +1054,89 @@ export function TerminalView({
                         </p>
                       </div>
                     </div>
-                  </div>
 
-                  <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-800/80">
-                    <button
-                      type="button"
-                      onClick={onOpenVault}
-                      className="flex-1 rounded-xl border border-emerald-400/35 bg-emerald-400/10 py-2 text-[11px] font-medium text-emerald-200 hover:bg-emerald-400/15 transition"
-                    >
-                      Stealth Claim Notes
-                    </button>
-                    {isCreator && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={claimingRole !== null}
-                          onClick={() => handleVaultRoleClaim('creator')}
-                          className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-[11px] font-medium text-slate-200 hover:border-sky-400/40 disabled:opacity-50 transition"
-                        >
-                          {claimingRole === 'creator' ? 'Claiming…' : 'Claim Creator'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={claimingRole !== null}
-                          onClick={() => handleVaultRoleClaim('community')}
-                          className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-[11px] font-medium text-sky-200 hover:border-sky-400/40 disabled:opacity-50 transition"
-                        >
-                          {claimingRole === 'community' ? 'Claiming…' : 'Claim Community'}
-                        </button>
-                      </>
-                    )}
-                    {isPlatform && (
+                    <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
-                        disabled={claimingRole !== null}
-                        onClick={() => handleVaultRoleClaim('platform')}
-                        className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-[11px] font-medium text-emerald-200 hover:border-emerald-400/40 disabled:opacity-50 transition"
+                        onClick={onOpenVault}
+                        className="poodfun-pearl-btn rounded-xl px-4 py-2 text-xs"
                       >
-                        {claimingRole === 'platform' ? 'Claiming…' : 'Claim Platform'}
+                        Stealth Claim Ghost Notes
                       </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="poodfun-card rounded-3xl p-5 space-y-4">
-                <div className="flex items-center gap-2 border-b border-slate-800/80 pb-3">
-                  {(
-                    [
-                      ['trades', `Live Trades (${swaps.length})`],
-                      ['dock', 'TokenDock Custody (800M)'],
-                      ['disclosure', 'Flap Vault Disclosure'],
-                    ] as const
-                  ).map(([k, lbl]) => (
-                    <button
-                      key={k}
-                      type="button"
-                      onClick={() => setBottomTab(k)}
-                      className={`rounded-xl px-3.5 py-1.5 text-xs font-medium transition ${
-                        bottomTab === k
-                          ? 'bg-emerald-400/15 text-emerald-200 border border-emerald-400/30'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-
-                {bottomTab === 'trades' && (
-                  <div className="overflow-x-auto">
-                    {swaps.length === 0 ? (
-                      <p className="text-xs text-slate-500 py-4 text-center">
-                        No live swaps indexed yet. Execute a buy or sell on the right to see live on-chain trades!
-                      </p>
-                    ) : (
-                      <table className="w-full text-left text-xs">
-                        <thead className="text-[10px] uppercase tracking-wider text-slate-500 border-b border-slate-800">
-                          <tr>
-                            <th className="py-2 pr-3">Side</th>
-                            <th className="py-2 pr-3">Trader</th>
-                            <th className="py-2 pr-3 text-right">Quote ({active.quoteInfo.symbol})</th>
-                            <th className="py-2 pr-3 text-right">Tokens ({active.symbol})</th>
-                            <th className="py-2 text-right">Tx</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-800/70 font-mono-num">
-                          {[...swaps].reverse().slice(0, 15).map((s) => (
-                            <tr key={`${s.txHash}-${s.logIndex}`}>
-                              <td className="py-2.5 pr-3">
-                                <span
-                                  className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${
-                                    s.isBuy ? 'bg-emerald-400/15 text-emerald-300' : 'bg-rose-400/15 text-rose-300'
-                                  }`}
-                                >
-                                  {s.isBuy ? 'BUY' : 'SELL'}
-                                </span>
-                              </td>
-                              <td className="py-2.5 pr-3 text-slate-300">{shortAddr(s.trader)}</td>
-                              <td className="py-2.5 pr-3 text-right text-white">{fmtTokenWei(s.quoteDelta, 5)}</td>
-                              <td className="py-2.5 pr-3 text-right text-slate-300">{fmtTokenWei(s.tokenDelta, 1)}</td>
-                              <td className="py-2.5 text-right">
-                                <a
-                                  href={`${BSCSCAN_BASE}/tx/${s.txHash}`}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="text-sky-300 hover:underline"
-                                >
-                                  {shortAddr(s.txHash, 6, 4)}
-                                </a>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    )}
+                      {isCreator && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={claimingRole !== null}
+                            onClick={() => handleVaultRoleClaim('creator')}
+                            className="rounded-xl border border-[#27324a] bg-[#0b101b] px-3.5 py-2 text-xs font-medium text-[#f7f9ff] hover:border-[#3d4e70] disabled:opacity-50"
+                          >
+                            {claimingRole === 'creator' ? 'Claiming…' : 'Claim Creator'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={claimingRole !== null}
+                            onClick={() => handleVaultRoleClaim('community')}
+                            className="rounded-xl border border-[#27324a] bg-[#0b101b] px-3.5 py-2 text-xs font-medium text-[#5cc8f5] hover:border-[#3d4e70] disabled:opacity-50"
+                          >
+                            {claimingRole === 'community' ? 'Claiming…' : 'Claim Community'}
+                          </button>
+                        </>
+                      )}
+                      {isPlatform && (
+                        <button
+                          type="button"
+                          disabled={claimingRole !== null}
+                          onClick={() => handleVaultRoleClaim('platform')}
+                          className="rounded-xl border border-[#27324a] bg-[#0b101b] px-3.5 py-2 text-xs font-medium text-[#48dfa8] hover:border-[#3d4e70] disabled:opacity-50"
+                        >
+                          {claimingRole === 'platform' ? 'Claiming…' : 'Claim Platform'}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
 
+                {/* TAB 4: TokenDock Custody */}
                 {bottomTab === 'dock' && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                    <div className="rounded-2xl bg-slate-950/65 border border-slate-800/80 p-3.5">
-                      <p className="text-[10px] uppercase text-slate-500">TokenDock Live Custody</p>
-                      <p className="font-mono-num text-base font-bold text-emerald-300 mt-1">
+                  <div className="p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                    <div className="rounded-xl bg-[#0b101b] border border-[#27324a] p-3.5">
+                      <p className="text-[10.5px] text-[#8391ae]">TokenDock Live Custody</p>
+                      <p className="font-mono-num text-base font-bold text-[#48dfa8] mt-1">
                         {fmtTokenWei(active.dockBalance, 2)} {active.symbol}
                       </p>
-                      <p className="text-[11px] text-slate-400 mt-0.5">All 800M guarded &le;2%/24h</p>
+                      <p className="text-[11px] text-[#8391ae] mt-0.5">All 800M guarded &le;2%/24h</p>
                     </div>
-                    <div className="rounded-2xl bg-slate-950/65 border border-slate-800/80 p-3.5">
-                      <p className="text-[10px] uppercase text-slate-500">V2 Pool Liquidity (Burned LP)</p>
-                      <p className="font-mono-num text-base font-bold text-sky-300 mt-1">
+                    <div className="rounded-xl bg-[#0b101b] border border-[#27324a] p-3.5">
+                      <p className="text-[10.5px] text-[#8391ae]">V2 Pool Reserve (Burned LP)</p>
+                      <p className="font-mono-num text-base font-bold text-[#5cc8f5] mt-1">
                         {fmtTokenWei(active.reserveToken, 2)} {active.symbol}
                       </p>
-                      <p className="text-[11px] text-slate-400 mt-0.5">20% initial supply seeded</p>
+                      <p className="text-[11px] text-[#8391ae] mt-0.5">20% initial supply seeded</p>
                     </div>
-                    <div className="rounded-2xl bg-slate-950/65 border border-slate-800/80 p-3.5">
-                      <p className="text-[10px] uppercase text-slate-500">Vault Contract</p>
+                    <div className="rounded-xl bg-[#0b101b] border border-[#27324a] p-3.5">
+                      <p className="text-[10.5px] text-[#8391ae]">Vault Strategy Contract</p>
                       <a
                         href={`${BSCSCAN_BASE}/address/${active.vault}`}
                         target="_blank"
                         rel="noreferrer"
-                        className="font-mono-num text-xs text-sky-300 hover:underline mt-1 block"
+                        className="font-mono-num text-xs text-[#5cc8f5] hover:underline mt-1 block"
                       >
                         {shortAddr(active.vault, 10, 8)}
                       </a>
-                      <p className="text-[11px] text-slate-400 mt-0.5">IStrategy · TokenDockRouter</p>
+                      <p className="text-[11px] text-[#8391ae] mt-0.5">Flap IStrategy · TokenDockRouter</p>
                     </div>
                   </div>
                 )}
 
+                {/* TAB 5: Live Flap Spec Disclosure */}
                 {bottomTab === 'disclosure' && (
-                  <div className="space-y-3 text-xs">
-                    <div className="rounded-2xl bg-slate-950/70 border border-slate-800/80 p-4">
-                      <p className="text-[10px] uppercase tracking-wider text-emerald-300 font-semibold mb-1.5">
+                  <div className="p-4">
+                    <div className="rounded-xl bg-[#0b101b] border border-[#27324a] p-3.5">
+                      <p className="text-[10.5px] uppercase tracking-wider text-[#52e3be] font-semibold mb-1.5">
                         Live On-Chain Vault.description()
                       </p>
-                      <p className="font-mono-num text-[11px] text-slate-300 leading-relaxed break-words">
+                      <p className="font-mono-num text-[11px] text-[#bcc6dc] leading-relaxed break-words">
                         {active.vaultDescription || 'Read directly from deployed PoodfunGhostVault contract.'}
                       </p>
                     </div>
@@ -1073,64 +1147,59 @@ export function TerminalView({
           )}
         </div>
 
-        {/* RIGHT ACTION PANEL */}
-        <aside className="lg:col-span-4 lg:sticky lg:top-24 space-y-4">
+        {/* RIGHT STICKY TRADE RAIL (356px fixed width — exact usepod.fun Order Ticket anatomy) */}
+        <aside className="lg:sticky lg:top-[80px] space-y-3">
           {!active.launched ? (
-            <div className="poodfun-card rounded-3xl p-5 space-y-4">
+            /* Shielded LP Deposit Ticket */
+            <div className="poodfun-card rounded-[14px] p-3.5 space-y-3">
               <div className="flex items-center justify-between">
                 <div>
-                  <h3 className="text-base font-semibold text-white">
+                  <h3 className="text-[14px] font-semibold text-[#f7f9ff]">
                     {isExpired ? 'Fundraising Expired' : 'Deposit Shielded LP'}
                   </h3>
-                  <p className="text-[11px] text-slate-400">
-                    {isExpired
-                      ? 'Target LP was not reached before deadline'
-                      : 'Auto-sliced into uniform 5% Ghost Bearer Notes'}
+                  <p className="text-[11px] text-[#8391ae]">
+                    {isExpired ? 'Target LP not reached before deadline' : 'Auto-sliced into uniform 5% Ghost Notes'}
                   </p>
                 </div>
-                {isExpired ? <Clock className="h-4 w-4 text-amber-300" /> : <Lock className="h-4 w-4 text-emerald-300" />}
+                {isExpired ? <Clock className="h-4 w-4 text-[#fbbf24]" /> : <Lock className="h-4 w-4 text-[#52e3be]" />}
               </div>
 
               {isExpired ? (
-                <div className="rounded-2xl border border-amber-400/25 bg-amber-950/35 p-4 space-y-3 text-xs">
-                  <p className="text-amber-100 leading-relaxed">
-                    This fundraising window has closed without launching. Depositors can reclaim 100% of their LP quote
-                    from the Ghost Vault using the original funding wallet.
+                <div className="rounded-xl border border-[#fbbf24]/30 bg-[#fbbf24]/10 p-3.5 space-y-3 text-xs">
+                  <p className="text-[#ffefc2] leading-relaxed">
+                    Fundraising window closed without launching. Reclaim 100% of your LP quote from Ghost Vault.
                   </p>
                   <button
                     type="button"
                     onClick={onOpenVault}
-                    className="w-full rounded-xl border border-amber-400/35 bg-amber-400/15 py-2.5 font-semibold text-amber-100 hover:bg-amber-400/25 transition"
+                    className="w-full h-10 rounded-lg bg-[#fbbf24] text-[#1f1604] font-semibold text-xs"
                   >
                     Open Ghost Vault to Refund
                   </button>
                 </div>
               ) : (
                 <>
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-slate-400">Amount ({active.quoteInfo.symbol})</span>
-                      <span className="font-mono-num text-[11px] text-slate-400">
+                  {/* Recessed You Deposit Box */}
+                  <div className="rounded-xl border border-[#27324a] bg-[#0b101b] p-3 space-y-2 focus-within:border-[#5cc8f5]/60 transition-colors">
+                    <div className="flex items-center justify-between text-[11px] text-[#8391ae]">
+                      <span>You deposit</span>
+                      <span className="font-mono-num">
                         Bal: {account ? fmtTokenWei(balances[active.quoteInfo.symbol] ?? 0n, 4) : '—'}
                       </span>
                     </div>
-                    <input
-                      type="text"
-                      value={depositInput}
-                      onChange={(e) => setDepositInput(e.target.value)}
-                      placeholder="0.0"
-                      className="poodfun-input w-full rounded-2xl px-4 py-3 text-base font-mono-num"
-                    />
-                    {exceedsRemaining && (
-                      <p className="text-[11px] text-amber-300">
-                        Capped to remaining target ({formatExactDecimal(remainingRaise)} {active.quoteInfo.symbol}).
-                      </p>
-                    )}
-                    {isBelowMinTranche && (
-                      <p className="text-[11px] text-amber-300">
-                        Minimum tranche is {formatExactDecimal(minTranche)} {active.quoteInfo.symbol} (0.1% of target), or click Fill 100%.
-                      </p>
-                    )}
+                    <div className="flex items-center justify-between gap-2">
+                      <input
+                        type="text"
+                        value={depositInput}
+                        onChange={(e) => setDepositInput(e.target.value)}
+                        placeholder="0.0"
+                        className="w-full bg-transparent text-[22px] font-semibold font-mono-num text-[#f7f9ff] placeholder:text-[#475569] focus:outline-none"
+                      />
+                      <span className="inline-flex items-center gap-1.5 h-9 rounded-full bg-[#222c45] border border-[#3d4e70] px-3 text-xs font-semibold text-[#f7f9ff] shrink-0">
+                        <QuoteLogo symbol={active.quoteInfo.symbol} size={18} />
+                        {active.quoteInfo.symbol}
+                      </span>
+                    </div>
                     <div className="grid grid-cols-4 gap-1.5 pt-1">
                       {[25, 50, 75, 100].map((pct) => (
                         <button
@@ -1141,7 +1210,7 @@ export function TerminalView({
                             const val = raw < minTranche ? remainingRaise : raw;
                             setDepositInput(formatExactDecimal(val));
                           }}
-                          className="rounded-xl border border-slate-800 bg-slate-950/70 py-1.5 text-[11px] font-mono-num text-slate-300 hover:border-emerald-400/40 hover:text-emerald-200 transition"
+                          className="h-7 rounded-md border border-[#27324a] bg-[#192135] font-mono-num text-[10.5px] font-semibold text-[#bcc6dc] hover:border-[#3d4e70] hover:text-[#f7f9ff] transition-colors"
                         >
                           {pct === 100 ? 'Fill 100%' : `${pct}%`}
                         </button>
@@ -1149,57 +1218,75 @@ export function TerminalView({
                     </div>
                   </div>
 
-                  <div className="rounded-2xl bg-slate-950/75 border border-slate-800/80 p-3.5 space-y-2.5 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-emerald-300 font-medium inline-flex items-center gap-1.5">
-                        <Sparkles className="h-3.5 w-3.5 shrink-0" /> Auto-Sliced Ghost Notes
-                      </span>
-                      <span className="font-mono-num text-white font-semibold shrink-0">
-                        {previewSlices.length} Uniform Notes
+                  {exceedsRemaining && (
+                    <p className="text-[11px] text-[#fbbf24]">
+                      Capped to remaining target ({formatExactDecimal(remainingRaise)} {active.quoteInfo.symbol}).
+                    </p>
+                  )}
+                  {isBelowMinTranche && (
+                    <p className="text-[11px] text-[#fbbf24]">
+                      Minimum tranche is {formatExactDecimal(minTranche)} {active.quoteInfo.symbol}, or click Fill 100%.
+                    </p>
+                  )}
+
+                  {/* Recessed You Receive (Estimated Curve Allocation) */}
+                  <div className="rounded-xl border border-[#27324a] bg-[#0b101b] p-3 space-y-2">
+                    <div className="flex items-center justify-between text-[11px] text-[#8391ae]">
+                      <span>Est. curve allocation</span>
+                      <span className="font-mono-num text-[#52e3be]">{previewSlices.length} Uniform Notes</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <output className="text-[20px] font-semibold font-mono-num text-[#f7f9ff] truncate">
+                        {fmtTokenWei(previewTokensOut, 2)}
+                      </output>
+                      <span className="inline-flex items-center gap-1.5 h-8 rounded-full bg-[#192135] border border-[#27324a] px-2.5 text-xs font-semibold text-[#f7f9ff] shrink-0">
+                        <TokenAvatar
+                          src={active.image}
+                          symbol={active.symbol}
+                          accent={active.accent}
+                          sizeClass="h-4 w-4"
+                          roundedClass="rounded-full"
+                          textClass="text-[7px]"
+                        />
+                        {active.symbol}
                       </span>
                     </div>
                     {previewSlices.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {previewSlices.map((s, idx) => (
+                      <div className="flex flex-wrap gap-1 pt-1">
+                        {previewSlices.slice(0, 6).map((s, idx) => (
                           <span
                             key={idx}
-                            className="rounded-lg bg-emerald-400/10 border border-emerald-400/25 px-2 py-0.5 font-mono-num text-[10px] text-emerald-200"
+                            className="rounded bg-[#192135] border border-[#27324a] px-1.5 py-0.5 font-mono-num text-[10px] text-[#52e3be]"
                           >
-                            {fmtTokenWei(s, 4)} {active.quoteInfo.symbol}
+                            {fmtTokenWei(s, 3)} {active.quoteInfo.symbol}
                           </span>
                         ))}
+                        {previewSlices.length > 6 && (
+                          <span className="text-[10px] text-[#8391ae] self-center">+{previewSlices.length - 6} more</span>
+                        )}
                       </div>
                     )}
-                    <div className="flex items-center justify-between pt-2 border-t border-slate-800/80">
-                      <span className="text-slate-400">Est. Curve Allocation</span>
-                      <span className="font-mono-num font-bold text-sky-300">
-                        {fmtTokenWei(previewTokensOut, 2)} {active.symbol}
-                      </span>
-                    </div>
-                    <p className="text-[10px] text-slate-400 leading-relaxed">
-                      Each uniform tranche mints an independent EIP-712 stealth bearer keypair locally.
-                    </p>
                   </div>
 
                   <button
                     type="button"
                     disabled={depositing || clampedDeposit <= 0n || isBelowMinTranche}
                     onClick={handleShieldedDeposit}
-                    className="poodfun-btn-primary w-full rounded-2xl py-3.5 text-sm inline-flex items-center justify-center gap-2"
+                    className="poodfun-btn-primary w-full h-[48px] rounded-xl text-[13.5px] inline-flex items-center justify-center gap-2"
                   >
                     {depositing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Shield className="h-4 w-4" />}
                     {depositing
                       ? 'Committing Shielded Tranches…'
                       : clampedDeposit === remainingRaise && remainingRaise > 0n
-                        ? `Fill & Launch V2 Pool (${fmtTokenWei(clampedDeposit, 4)} ${active.quoteInfo.symbol})`
+                        ? `Fill & Launch V2 (${fmtTokenWei(clampedDeposit, 3)} ${active.quoteInfo.symbol})`
                         : `Deposit Shielded LP (${previewSlices.length} Notes)`}
                   </button>
 
                   {lastMintedNotes.length > 0 && (
-                    <div className="rounded-2xl border border-emerald-400/35 bg-emerald-950/40 p-3.5 space-y-2 text-xs">
-                      <div className="flex items-center gap-1.5 text-emerald-300 font-semibold">
+                    <div className="rounded-xl border border-[#48dfa8]/35 bg-[#48dfa8]/10 p-3 space-y-2 text-xs">
+                      <div className="flex items-center gap-1.5 text-[#9af4d8] font-semibold">
                         <CheckCircle2 className="h-4 w-4" />
-                        {lastMintedNotes.length} Ghost Note(s) Ready!
+                        {lastMintedNotes.length} Ghost Note(s) Minted!
                       </div>
                       <div className="flex gap-2">
                         <button
@@ -1207,14 +1294,14 @@ export function TerminalView({
                           onClick={() =>
                             downloadNotesReceipt(lastMintedNotes, `poodfun-${active.symbol.toLowerCase()}-notes.json`)
                           }
-                          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-400/15 border border-emerald-400/35 py-2 font-medium text-emerald-200 hover:bg-emerald-400/25 transition"
+                          className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-[#48dfa8]/20 py-1.5 font-medium text-[#9af4d8] hover:bg-[#48dfa8]/30"
                         >
-                          <Download className="h-3.5 w-3.5" /> Download Receipt
+                          <Download className="h-3.5 w-3.5" /> Receipt
                         </button>
                         <button
                           type="button"
                           onClick={onOpenVault}
-                          className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-medium text-slate-200 hover:text-white transition"
+                          className="rounded-lg border border-[#27324a] bg-[#121827] px-3 py-1.5 font-medium text-[#f7f9ff]"
                         >
                           Open Vault
                         </button>
@@ -1225,8 +1312,10 @@ export function TerminalView({
               )}
             </div>
           ) : (
-            <div className="poodfun-card rounded-3xl p-5 space-y-4">
-              <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-950/80 p-1 border border-slate-800">
+            /* Exact usepod.fun V2 Order Ticket */
+            <div className="poodfun-card rounded-[14px] p-3.5 space-y-3">
+              {/* Buy | Sell Segmented Switch */}
+              <div className="grid grid-cols-2 gap-1 rounded-[10px] border border-[#27324a] bg-[#0b101b] p-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -1239,11 +1328,13 @@ export function TerminalView({
                           : '250'
                     );
                   }}
-                  className={`rounded-xl py-2 text-xs font-semibold transition ${
-                    swapSide === 'BUY' ? 'bg-emerald-400 text-slate-950' : 'text-slate-400 hover:text-white'
+                  className={`h-[38px] rounded-[7px] text-[13px] font-semibold transition-colors ${
+                    swapSide === 'BUY'
+                      ? 'bg-[#48dfa8]/16 text-[#48dfa8]'
+                      : 'text-[#8391ae] hover:text-[#f7f9ff]'
                   }`}
                 >
-                  Buy ${active.symbol}
+                  Buy
                 </button>
                 <button
                   type="button"
@@ -1251,20 +1342,21 @@ export function TerminalView({
                     setSwapSide('SELL');
                     setSwapInput(userTokenBal > 0n ? formatExactDecimal(userTokenBal / 4n || userTokenBal) : '1000000');
                   }}
-                  className={`rounded-xl py-2 text-xs font-semibold transition ${
-                    swapSide === 'SELL' ? 'bg-rose-500 text-white' : 'text-slate-400 hover:text-white'
+                  className={`h-[38px] rounded-[7px] text-[13px] font-semibold transition-colors ${
+                    swapSide === 'SELL'
+                      ? 'bg-[#fb7185]/16 text-[#fb7185]'
+                      : 'text-[#8391ae] hover:text-[#f7f9ff]'
                   }`}
                 >
-                  Sell ${active.symbol}
+                  Sell
                 </button>
               </div>
 
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-400">
-                    Pay ({swapSide === 'BUY' ? active.quoteInfo.symbol : active.symbol})
-                  </span>
-                  <span className="font-mono-num text-[11px] text-slate-400">
+              {/* Recessed You Pay Box */}
+              <div className="rounded-xl border border-[#27324a] bg-[#0b101b] p-3 space-y-2 focus-within:border-[#5cc8f5]/60 transition-colors">
+                <div className="flex items-center justify-between text-[11px] text-[#8391ae]">
+                  <span>{swapSide === 'BUY' ? 'You pay' : 'You sell'}</span>
+                  <span className="font-mono-num">
                     Bal:{' '}
                     {account
                       ? swapSide === 'BUY'
@@ -1273,56 +1365,216 @@ export function TerminalView({
                       : '—'}
                   </span>
                 </div>
-                <input
-                  type="text"
-                  value={swapInput}
-                  onChange={(e) => setSwapInput(e.target.value)}
-                  className="poodfun-input w-full rounded-2xl px-4 py-3 text-base font-mono-num"
-                />
+                <div className="flex items-center justify-between gap-2">
+                  <input
+                    type="text"
+                    value={swapInput}
+                    onChange={(e) => setSwapInput(e.target.value)}
+                    placeholder="0.0"
+                    className="w-full bg-transparent text-[22px] font-semibold font-mono-num text-[#f7f9ff] placeholder:text-[#475569] focus:outline-none"
+                  />
+                  {swapSide === 'BUY' ? (
+                    <span className="inline-flex items-center gap-1.5 h-9 rounded-full bg-[#222c45] border border-[#3d4e70] px-3 text-xs font-semibold text-[#f7f9ff] shrink-0">
+                      <QuoteLogo symbol={active.quoteInfo.symbol} size={18} />
+                      {active.quoteInfo.symbol}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 h-9 rounded-full bg-[#222c45] border border-[#3d4e70] px-3 text-xs font-semibold text-[#f7f9ff] shrink-0">
+                      <TokenAvatar
+                        src={active.image}
+                        symbol={active.symbol}
+                        accent={active.accent}
+                        sizeClass="h-[18px] w-[18px]"
+                        roundedClass="rounded-full"
+                        textClass="text-[7px]"
+                      />
+                      {active.symbol}
+                    </span>
+                  )}
+                </div>
+
+                {account && payMaxBal > 0n && (
+                  <div className="grid grid-cols-4 gap-1.5 pt-0.5">
+                    {[25, 50, 75, 100].map((pct) => (
+                      <button
+                        key={pct}
+                        type="button"
+                        onClick={() => {
+                          const v = (payMaxBal * BigInt(pct)) / 100n;
+                          setSwapInput(formatExactDecimal(v));
+                        }}
+                        className="h-6 rounded-md border border-[#27324a] bg-[#192135] font-mono-num text-[10px] font-semibold text-[#bcc6dc] hover:border-[#3d4e70] hover:text-[#f7f9ff]"
+                      >
+                        {pct === 100 ? 'MAX' : `${pct}%`}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
-              <div className="rounded-2xl bg-slate-950/75 border border-slate-800/80 p-3.5 space-y-2 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-400">Estimated Output</span>
-                  <span className="font-mono-num font-bold text-white">
-                    {fmtTokenWei(estSwapOut, swapSide === 'BUY' ? 2 : 5)}{' '}
-                    {swapSide === 'BUY' ? active.symbol : active.quoteInfo.symbol}
-                  </span>
+              {/* Recessed You Receive Box */}
+              <div className="rounded-xl border border-[#27324a] bg-[#0b101b] p-3 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] text-[#8391ae]">
+                  <span>You receive (estimated)</span>
                 </div>
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-slate-500">All-in-One Trading Tax</span>
-                  <span className="font-mono-num text-emerald-300">4% (80% Vault · 15% Burn · 5% Flap)</span>
+                <div className="flex items-center justify-between gap-2">
+                  <output className="text-[20px] font-semibold font-mono-num text-[#f7f9ff] truncate">
+                    {estSwapOut > 0n ? fmtTokenWei(estSwapOut, swapSide === 'BUY' ? 2 : 5) : '0.0'}
+                  </output>
+                  {swapSide === 'BUY' ? (
+                    <span className="inline-flex items-center gap-1.5 h-8 rounded-full bg-[#192135] border border-[#27324a] px-2.5 text-xs font-semibold text-[#f7f9ff] shrink-0">
+                      <TokenAvatar
+                        src={active.image}
+                        symbol={active.symbol}
+                        accent={active.accent}
+                        sizeClass="h-4 w-4"
+                        roundedClass="rounded-full"
+                        textClass="text-[7px]"
+                      />
+                      {active.symbol}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 h-8 rounded-full bg-[#192135] border border-[#27324a] px-2.5 text-xs font-semibold text-[#f7f9ff] shrink-0">
+                      <QuoteLogo symbol={active.quoteInfo.symbol} size={16} />
+                      {active.quoteInfo.symbol}
+                    </span>
+                  )}
                 </div>
               </div>
 
+              {/* Slippage Pills Row */}
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-[#8391ae]">Slippage</span>
+                <div className="flex items-center gap-1">
+                  {[
+                    [50, '0.5%'],
+                    [100, '1%'],
+                    [300, '3%'],
+                  ].map(([bps, lbl]) => (
+                    <button
+                      key={bps}
+                      type="button"
+                      onClick={() => setSlippageBps(bps as number)}
+                      className={`h-7 rounded-md border px-2.5 text-[11.5px] font-semibold transition-colors ${
+                        slippageBps === bps
+                          ? 'border-[#3d4e70] bg-[#222c45] text-[#f7f9ff]'
+                          : 'border-[#27324a] bg-[#0b101b] text-[#8391ae] hover:text-[#bcc6dc]'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Route Flag */}
+              <div className="flex items-center justify-between rounded-lg bg-[#192135] px-3 py-2 text-[11.5px] text-[#bcc6dc]">
+                <span>Routed to Flap V2 AMM</span>
+                <span className="font-mono-num text-[#52e3be] text-[11px]">LP Burned</span>
+              </div>
+
+              {/* Solid Execution CTA */}
               <button
                 type="button"
                 disabled={swapping || parsedSwapIn <= 0n}
                 onClick={handleSwap}
-                className={`w-full rounded-2xl py-3.5 text-sm font-semibold inline-flex items-center justify-center gap-2 transition ${
+                className={`w-full h-[48px] rounded-xl text-[14px] font-bold inline-flex items-center justify-center gap-2 transition ${
                   swapSide === 'BUY'
                     ? 'poodfun-btn-primary'
-                    : 'bg-rose-500 hover:bg-rose-400 text-white disabled:opacity-45'
+                    : 'bg-gradient-to-r from-[#fb7185] to-[#f472b6] text-[#2c0712] hover:brightness-105 disabled:opacity-40'
                 }`}
               >
                 {swapping ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowDownUp className="h-4 w-4" />}
                 {swapping
                   ? 'Executing V2 Swap…'
                   : swapSide === 'BUY'
-                    ? `Buy $${active.symbol} with ${active.quoteInfo.symbol}`
-                    : `Sell $${active.symbol} for ${active.quoteInfo.symbol}`}
+                    ? `Buy ${active.symbol}`
+                    : `Sell ${active.symbol}`}
               </button>
 
-              <div className="rounded-2xl border border-slate-800/80 bg-slate-950/60 p-3.5 flex items-start gap-2.5 text-[11px] text-slate-400">
-                <ShieldAlert className="h-4 w-4 text-sky-300 shrink-0 mt-0.5" />
-                <span>
-                  Every buy &amp; sell streams live {active.quoteInfo.symbol} tax directly into{' '}
-                  <span className="text-slate-200 font-medium">PoodfunGhostVault</span>, accelerating Ghost Angel
-                  stealth payback and Auto-Sunset into the Community Pool.
-                </span>
-              </div>
+              <p className="text-center text-[11px] text-[#8391ae]">
+                4.0% all-in-one tax included (80% Vault · 15% Burn · 5% Flap)
+              </p>
             </div>
           )}
+
+          {/* Bottom-Right Card 1: Curve / Vault Status (exact usepod.fun Curve Card) */}
+          <div className="poodfun-card rounded-[14px] p-4 space-y-3">
+            {active.launched ? (
+              <>
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-[14px] font-semibold text-[#f7f9ff]">
+                    <CheckCircle2 className="h-4 w-4 text-[#48dfa8]" />
+                    Curve complete
+                  </span>
+                  <span className="font-mono-num text-[11px] text-[#5cc8f5]">
+                    {active.isPhase2AutoSunset ? 'Phase 2 Sunset' : `P1 · ${recoupPct.toFixed(1)}%`}
+                  </span>
+                </div>
+                <p className="text-xs text-[#8391ae]">
+                  {fmtTokenWei(active.targetRaise, 3)} {active.quoteInfo.symbol} raised · trading live on V2 with
+                  &le;2.00%/24h anti-dump guard.
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onOpenVault}
+                    className="flex-1 h-9 rounded-lg border border-[#27324a] bg-[#192135] text-xs font-semibold text-[#f7f9ff] hover:border-[#3d4e70] transition-colors"
+                  >
+                    Ghost Vault {activeNotesCount > 0 ? `(${activeNotesCount})` : ''}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBottomTab('guard')}
+                    className="h-9 rounded-lg border border-[#27324a] bg-[#0b101b] px-3 text-xs font-medium text-[#52e3be] hover:border-[#52e3be]/40 transition-colors"
+                  >
+                    Guard
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex items-center justify-between text-[13px] font-semibold">
+                  <span className="text-[#f7f9ff]">Shielded bonding curve</span>
+                  <span className="font-mono-num text-[#52e3be]">{fillPct.toFixed(1)}%</span>
+                </div>
+                <div className="h-1.5 rounded-full bg-[#0b101b] overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-[#5cc8f5] to-[#52e3be]"
+                    style={{ width: `${Math.max(fillPct, 2)}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between font-mono-num text-[11.5px] text-[#8391ae]">
+                  <span>
+                    {fmtTokenWei(active.raised, 3)} / {fmtTokenWei(active.targetRaise, 3)} {active.quoteInfo.symbol}
+                  </span>
+                  <span>{fmtTokenWei(remainingRaise, 3)} to go</span>
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Bottom-Right Card 2: Compact About & Contracts */}
+          <div className="poodfun-card rounded-[14px] p-4 space-y-2.5 text-xs">
+            <p className="text-[#bcc6dc] leading-relaxed">{active.tagline}</p>
+            <dl className="divide-y divide-[#27324a]/70 pt-1 text-[11.5px]">
+              <div className="py-1.5 flex items-center justify-between">
+                <dt className="text-[#8391ae]">Quote Asset</dt>
+                <dd className="inline-flex items-center gap-1.5 font-medium text-[#f7f9ff]">
+                  <QuoteLogo symbol={active.quoteInfo.symbol} size={15} />
+                  {active.quoteInfo.name}
+                </dd>
+              </div>
+              <div className="py-1.5 flex items-center justify-between">
+                <dt className="text-[#8391ae]">Supply</dt>
+                <dd className="font-mono-num text-[#f7f9ff]">1,000,000,000 Fixed</dd>
+              </div>
+              <div className="py-1.5 flex items-center justify-between">
+                <dt className="text-[#8391ae]">Creator</dt>
+                <dd className="font-mono-num text-[#bcc6dc]">{shortAddr(active.creator, 6, 4)}</dd>
+              </div>
+            </dl>
+          </div>
         </aside>
       </div>
     </div>

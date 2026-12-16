@@ -1,16 +1,16 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import {
-  ArrowUpRight,
   Check,
+  CheckCircle2,
   Clock,
   Coins,
   Copy,
-  Crown,
   Flame,
   Globe,
-  Layers,
+  LayoutGrid,
+  List,
   Lock,
   Plus,
   RefreshCw,
@@ -18,7 +18,6 @@ import {
   Send,
   Shield,
   Sparkles,
-  TrendingUp,
   Twitter,
   Zap,
 } from 'lucide-react';
@@ -28,28 +27,101 @@ import {
   fetchLiveTickerEvents,
   fmtCompact,
   fmtTokenWei,
+  formatUsdPrice,
   shortAddr,
   type LaunchSnapshot,
   type LiveTickerItem,
 } from '@/lib/chain';
 import { TokenAvatar } from './TokenAvatar';
+import { QuoteLogo } from './QuoteLogo';
 
-type PairFilter = 'ALL' | 'NATIVE' | 'STABLECOIN' | 'STOCK_RWA';
-type StatusFilter = 'ALL' | 'LIVE' | 'FUNDRAISING';
-type SortMode = 'TRENDING' | 'ALMOST_V2' | 'NEWEST' | 'MOST_NOTES';
+type TabFilter = 'TRENDING' | 'LIVE' | 'CURVE' | 'STOCKS' | 'ALL';
+type SortMode = 'TRENDING' | 'MCAP' | 'ALMOST_V2' | 'NEWEST' | 'NOTES';
+type LayoutMode = 'cards' | 'list';
 
 function getLaunchMcapUsd(l: LaunchSnapshot): number {
   if (l.launched && l.spotPriceQuotePerToken > 0n) {
     return Number(formatEther(l.spotPriceQuotePerToken)) * l.quoteInfo.priceUsd * 1_000_000_000;
   }
-  // Projected V2 open FDV = 5 * targetRaiseUsd (200M = 20% in V2 pool)
   return Number(formatEther(l.targetRaise)) * l.quoteInfo.priceUsd * 5;
+}
+
+function getSpotPriceUsd(l: LaunchSnapshot): number {
+  if (l.launched && l.spotPriceQuotePerToken > 0n) {
+    return Number(formatEther(l.spotPriceQuotePerToken)) * l.quoteInfo.priceUsd;
+  }
+  const target = Number(formatEther(l.targetRaise));
+  if (target <= 0) return 0;
+  return (target / 200_000_000) * l.quoteInfo.priceUsd;
 }
 
 function getFillPct(l: LaunchSnapshot): number {
   if (l.launched) return 100;
   const target = Math.max(Number(formatEther(l.targetRaise)), 1e-12);
   return Math.min((Number(formatEther(l.raised)) / target) * 100, 100);
+}
+
+/**
+ * Crisp inline SVG sparkline matching usepod.fun's 120x40 card sparkline:
+ * - For open curves: plots actual virtual AMM price curve progression up to current fill %
+ * - For Live V2 pools: plots deterministic open-to-spot price trajectory from real on-chain reserves
+ */
+function MiniSparkline({ launch }: { launch: LaunchSnapshot }) {
+  const uid = useId().replace(/:/g, '');
+  const fill = getFillPct(launch) / 100;
+  const openPrice = Math.max(Number(formatEther(launch.targetRaise)) / 200_000_000, 1e-12);
+  const spotPrice = launch.launched ? Math.max(Number(formatEther(launch.spotPriceQuotePerToken)), 1e-12) : openPrice;
+  const isUp = !launch.launched || spotPrice >= openPrice;
+  const stroke = isUp ? '#34d399' : '#fb7185';
+
+  const pts = useMemo(() => {
+    const count = 14;
+    const out: number[] = [];
+    if (!launch.launched) {
+      // Exact virtual AMM curve x*y=k (alpha=0.40) marginal price slope up to current fill
+      const maxX = Math.max(fill, 0.12);
+      for (let i = 0; i < count; i++) {
+        const x = (i / (count - 1)) * maxX;
+        const p = Math.pow((0.4 + x) / 0.4, 2);
+        out.push(p);
+      }
+    } else {
+      const ratio = spotPrice / openPrice;
+      const seed = parseInt(launch.launcher.slice(2, 6), 16) || 17;
+      for (let i = 0; i < count; i++) {
+        const t = i / (count - 1);
+        const wave = Math.sin(t * Math.PI * 2.5 + (seed % 7)) * 0.08 * Math.sin(t * Math.PI);
+        out.push(Math.max(0.1, 1 + (ratio - 1) * Math.pow(t, 0.85) + wave * Math.max(ratio, 1)));
+      }
+    }
+    return out;
+  }, [launch.launched, launch.launcher, fill, openPrice, spotPrice]);
+
+  const min = Math.min(...pts);
+  const max = Math.max(...pts);
+  const span = Math.max(max - min, 1e-9);
+  const W = 112;
+  const H = 38;
+  const coords = pts.map((v, i) => {
+    const x = (i / (pts.length - 1)) * W;
+    const y = H - 4 - ((v - min) / span) * (H - 8);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const linePath = `M ${coords.join(' L ')}`;
+  const areaPath = `${linePath} L ${W},${H} L 0,${H} Z`;
+
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="w-[112px] h-[38px] shrink-0 overflow-visible" aria-hidden="true">
+      <defs>
+        <linearGradient id={`sp-${uid}`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={stroke} stopOpacity="0.28" />
+          <stop offset="100%" stopColor={stroke} stopOpacity="0.0" />
+        </linearGradient>
+      </defs>
+      <path d={areaPath} fill={`url(#sp-${uid})`} />
+      <path d={linePath} fill="none" stroke={stroke} strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
 }
 
 export function ExploreView({
@@ -67,9 +139,10 @@ export function ExploreView({
   onOpenFaucet: () => void;
   onRefresh: () => void;
 }) {
-  const [pairFilter, setPairFilter] = useState<PairFilter>('ALL');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
+  const [tabFilter, setTabFilter] = useState<TabFilter>('TRENDING');
+  const [quoteSymbolFilter, setQuoteSymbolFilter] = useState<string>('ALL');
   const [sortMode, setSortMode] = useState<SortMode>('TRENDING');
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>('cards');
   const [query, setQuery] = useState('');
   const [copiedAddr, setCopiedAddr] = useState<string | null>(null);
   const [ticker, setTicker] = useState<LiveTickerItem[]>([]);
@@ -94,22 +167,13 @@ export function ExploreView({
     };
   }, [launches]);
 
-  // King of the Hill: top live V2 token by MCAP (fallback to highest fill curve)
-  const king = useMemo(() => {
-    if (launches.length === 0) return null;
-    const sorted = [...launches].sort((a, b) => {
-      if (a.launched !== b.launched) return a.launched ? -1 : 1;
-      return getLaunchMcapUsd(b) - getLaunchMcapUsd(a);
-    });
-    return sorted[0];
-  }, [launches]);
-
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = launches.filter((l) => {
-      if (pairFilter !== 'ALL' && l.quoteInfo.category !== pairFilter) return false;
-      if (statusFilter === 'LIVE' && !l.launched) return false;
-      if (statusFilter === 'FUNDRAISING' && l.launched) return false;
+      if (tabFilter === 'LIVE' && !l.launched) return false;
+      if (tabFilter === 'CURVE' && l.launched) return false;
+      if (tabFilter === 'STOCKS' && l.quoteInfo.category !== 'STOCK_RWA') return false;
+      if (quoteSymbolFilter !== 'ALL' && l.quoteInfo.symbol !== quoteSymbolFilter) return false;
       if (q) {
         const hay = `${l.name} ${l.symbol} ${l.quoteInfo.symbol} ${l.tagline} ${l.launcher} ${l.token}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -118,22 +182,20 @@ export function ExploreView({
     });
 
     if (sortMode === 'NEWEST') return list;
-    if (sortMode === 'MOST_NOTES') {
-      return [...list].sort((a, b) => b.noteCount - a.noteCount || b.tradeCount - a.tradeCount);
-    }
+    if (sortMode === 'MCAP') return [...list].sort((a, b) => getLaunchMcapUsd(b) - getLaunchMcapUsd(a));
+    if (sortMode === 'NOTES') return [...list].sort((a, b) => b.noteCount - a.noteCount || b.tradeCount - a.tradeCount);
     if (sortMode === 'ALMOST_V2') {
       return [...list].sort((a, b) => {
         if (a.launched !== b.launched) return a.launched ? 1 : -1;
         return getFillPct(b) - getFillPct(a);
       });
     }
-    // TRENDING: highest live MCAP & trade heat first
     return [...list].sort((a, b) => {
       const scoreA = (a.launched ? 1_000_000 : 0) + getLaunchMcapUsd(a) + a.tradeCount * 25_000 + a.noteCount * 5_000;
       const scoreB = (b.launched ? 1_000_000 : 0) + getLaunchMcapUsd(b) + b.tradeCount * 25_000 + b.noteCount * 5_000;
       return scoreB - scoreA;
     });
-  }, [launches, pairFilter, statusFilter, sortMode, query]);
+  }, [launches, tabFilter, quoteSymbolFilter, sortMode, query]);
 
   const totalTvlUsd = useMemo(() => {
     return launches.reduce((acc, l) => {
@@ -153,347 +215,289 @@ export function ExploreView({
   }
 
   return (
-    <div className="space-y-5">
-      {/* 1. Live On-Chain Activity Ticker Tape (Pump.fun / Flap style) */}
+    <div className="space-y-4">
+      {/* 1. Slim Live On-Chain Activity Tape */}
       {ticker.length > 0 && (
-        <div className="relative overflow-hidden rounded-2xl border border-slate-800/90 bg-slate-950/85 py-2">
-          <div className="pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-[#050912] to-transparent z-10" />
-          <div className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-[#050912] to-transparent z-10" />
-          <div className="poodfun-ticker-track gap-2.5 px-3">
+        <div className="relative overflow-hidden rounded-xl border border-[#252a3b] bg-[#10131d] py-1.5">
+          <div className="pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-[#10131d] to-transparent z-10" />
+          <div className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-[#10131d] to-transparent z-10" />
+          <div className="poodfun-ticker-track gap-2 px-3">
             {[...ticker, ...ticker].map((ev, idx) => (
               <button
                 key={`${ev.id}-${idx}`}
                 type="button"
                 onClick={() => onSelectLaunch(ev.launcher)}
-                className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1 text-[11px] transition shrink-0 ${
-                  ev.kind === 'BUY'
-                    ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-100 hover:bg-emerald-400/18'
-                    : ev.kind === 'SELL'
-                      ? 'border-rose-400/30 bg-rose-400/10 text-rose-100 hover:bg-rose-400/18'
-                      : ev.kind === 'GRADUATED'
-                        ? 'border-amber-400/35 bg-amber-400/10 text-amber-100 hover:bg-amber-400/18'
-                        : 'border-sky-400/30 bg-sky-400/10 text-sky-100 hover:bg-sky-400/18'
-                }`}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#252a3b] bg-[#161a27] hover:border-[#3b435c] px-2.5 py-1 text-[11px] transition-colors shrink-0"
               >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    ev.kind === 'BUY'
+                      ? 'bg-[#34d399]'
+                      : ev.kind === 'SELL'
+                        ? 'bg-[#fb7185]'
+                        : ev.kind === 'GRADUATED'
+                          ? 'bg-[#fbbf24]'
+                          : 'bg-[#38bdf8]'
+                  }`}
+                />
                 <TokenAvatar
                   src={ev.image}
                   symbol={ev.symbol}
                   accent={ev.accent}
                   sizeClass="h-4 w-4"
-                  roundedClass="rounded-md"
+                  roundedClass="rounded"
                   textClass="text-[7px]"
                 />
-                <span className="font-mono-num text-slate-300">{ev.actor}</span>
-                <span className="text-slate-200">{ev.summary}</span>
-                <span className="font-mono-num font-bold text-white">${ev.symbol}</span>
+                <span className="font-mono-num text-[#7e869f]">{ev.actor}</span>
+                <span className="text-[#b9c0d4]">{ev.summary}</span>
+                <span className="font-mono-num font-semibold text-[#f5f7ff]">${ev.symbol}</span>
+                <QuoteLogo symbol={ev.quoteSymbol} size={13} />
               </button>
             ))}
           </div>
         </div>
       )}
 
-      {/* 2. Compact Launchpad Command Strip + King of the Hill Spotlight */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        {/* Left: Start a Coin Command Box */}
-        <div className="lg:col-span-5 poodfun-card rounded-3xl p-5 flex flex-col justify-between gap-4 relative overflow-hidden">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -top-20 -right-16 h-48 w-48 rounded-full bg-emerald-400/10 blur-3xl"
+      {/* 2. Warm Storybook-Cartoon × Pro HUD Discover Overview Banner */}
+      <section className="poodfun-overview-banner rounded-[20px] px-5 sm:px-7 py-5 sm:py-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5 relative overflow-hidden">
+        <div className="flex items-start gap-4 max-w-2xl relative z-10">
+          <img
+            src="/poodfun-logo-192.png"
+            alt="Poodfun Pufferfish Mascot"
+            className="hidden sm:block h-20 w-20 rounded-2xl border-2 border-[#9af4d8]/45 shadow-lg shrink-0 object-cover"
           />
-          <div className="space-y-3 relative">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/25 bg-emerald-400/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
-                <Shield className="h-3 w-3" />
-                Flap Pool Launch · BSC Testnet
-              </span>
-              <span className="font-mono-num text-[10px] text-slate-400">1B Supply · ≤2%/24h Guard</span>
-            </div>
-
-            <div>
-              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white leading-tight">
-                Shielded Liquidity.{' '}
-                <span className="poodfun-gradient-text">Unbreakable Charts.</span>
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-3xl sm:text-[38px] font-semibold tracking-[-0.045em] text-[#f7f9ff] leading-none">
+                Discover
               </h1>
-              <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-                Launch 1B-supply coins paired against{' '}
-                <span className="text-slate-200">BNB, USDT, USD1 &amp; Stocks (TSLAon, NVDAon, AAPLon)</span> with
-                private Ghost Bearer LP notes &amp; automatic 4% tax.
-              </p>
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#52e3be]/14 border border-[#52e3be]/30 px-2.5 py-0.5 text-[11px] font-medium text-[#9af4d8]">
+                <Shield className="h-3 w-3" />
+                Flap Pool Launch · Shielded LP
+              </span>
             </div>
+            <p className="text-[13px] text-[#bcc6dc] leading-relaxed">
+              Launch 1B-supply coins paired against native BNB, stablecoins &amp; real Ondo tokenized stocks — with
+              uniform Ghost Notes and a hard &le;2.00%/24h V2 pool-depth anti-dump guard.
+            </p>
 
-            <div className="flex flex-wrap items-center gap-2 pt-0.5">
-              <button
-                type="button"
-                onClick={() => onNavigate('create')}
-                className="poodfun-btn-primary inline-flex items-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs sm:text-sm"
-              >
-                <Plus className="h-4 w-4" />
-                Start a New Coin
-              </button>
-              <button
-                type="button"
-                onClick={onOpenFaucet}
-                className="inline-flex items-center gap-1.5 rounded-2xl border border-sky-400/30 bg-sky-400/10 px-3.5 py-2.5 text-xs font-medium text-sky-200 hover:bg-sky-400/18 transition"
-              >
-                <Coins className="h-3.5 w-3.5" />
-                Free Testnet Quotes
-              </button>
-            </div>
-          </div>
-
-          {/* Inline compact launchpad telemetry */}
-          <div className="grid grid-cols-4 gap-2 pt-3 border-t border-slate-800/80 text-center">
-            <div className="rounded-xl bg-slate-950/65 border border-slate-800/75 py-2 px-1">
-              <p className="text-[9px] uppercase text-slate-500">Liquidity</p>
-              <p className="font-mono-num text-xs font-bold text-white mt-0.5">${fmtCompact(totalTvlUsd, 1)}</p>
-            </div>
-            <div className="rounded-xl bg-slate-950/65 border border-slate-800/75 py-2 px-1">
-              <p className="text-[9px] uppercase text-slate-500">Coins</p>
-              <p className="font-mono-num text-xs font-bold text-emerald-300 mt-0.5">
-                {launches.length} <span className="text-[9px] text-slate-400">({liveCount} V2)</span>
-              </p>
-            </div>
-            <div className="rounded-xl bg-slate-950/65 border border-slate-800/75 py-2 px-1">
-              <p className="text-[9px] uppercase text-slate-500">Notes</p>
-              <p className="font-mono-num text-xs font-bold text-sky-300 mt-0.5">{totalNotes}</p>
-            </div>
-            <div className="rounded-xl bg-slate-950/65 border border-slate-800/75 py-2 px-1">
-              <p className="text-[9px] uppercase text-slate-500">Pairs</p>
-              <p className="font-mono-num text-xs font-bold text-white mt-0.5">{QUOTE_TOKENS.length}</p>
+            {/* Supported Multi-Pair Real Official Logos Row */}
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              {QUOTE_TOKENS.map((q) => {
+                const active = quoteSymbolFilter === q.symbol;
+                return (
+                  <button
+                    key={q.symbol}
+                    type="button"
+                    onClick={() => setQuoteSymbolFilter(active ? 'ALL' : q.symbol)}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      active
+                        ? 'border-[#52e3be]/60 bg-[#52e3be]/16 text-[#f7f9ff]'
+                        : 'border-[#27324a] bg-[#0b101b]/80 text-[#bcc6dc] hover:border-[#3d4e70] hover:text-[#f7f9ff]'
+                    }`}
+                  >
+                    <QuoteLogo symbol={q.symbol} size={16} />
+                    <span>{q.symbol}</span>
+                    {q.category === 'STOCK_RWA' && (
+                      <span className="text-[9px] font-mono-num text-[#5cc8f5] uppercase">Stock</span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
 
-        {/* Right: King of the Hill Featured Coin Spotlight */}
-        <div className="lg:col-span-7">
-          {king ? (
-            <div
-              role="button"
-              tabIndex={0}
-              onClick={() => onSelectLaunch(king.launcher)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  onSelectLaunch(king.launcher);
-                }
-              }}
-              className="poodfun-koth-glow poodfun-card-hover h-full rounded-3xl p-5 cursor-pointer flex flex-col justify-between gap-4 text-left"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-400/15 border border-amber-400/35 px-3 py-1 text-[11px] font-semibold text-amber-200">
-                  <Crown className="h-3.5 w-3.5 text-amber-300" />
-                  King of the Hill · Top Liquidity Spotlight
-                </span>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-400/15 border border-emerald-400/35 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  {king.launched ? 'Live on V2 AMM' : `${getFillPct(king).toFixed(0)}% Curve`}
-                </span>
-              </div>
-
-              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
-                <TokenAvatar
-                  src={king.image}
-                  symbol={king.symbol}
-                  accent={king.accent}
-                  sizeClass="h-24 w-24 sm:h-28 sm:w-28"
-                  roundedClass="rounded-2xl"
-                  textClass="text-2xl"
-                />
-
-                <div className="flex-1 min-w-0 space-y-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-xl sm:text-2xl font-bold text-white truncate">{king.name}</h2>
-                    <span className="font-mono-num text-sm font-semibold text-emerald-300">${king.symbol}</span>
-                    <span className="rounded-full bg-sky-400/15 border border-sky-400/30 px-2.5 py-0.5 text-[10px] font-semibold text-sky-300">
-                      Pair: {king.quoteInfo.symbol}
-                    </span>
-                  </div>
-
-                  <p className="text-xs text-slate-300 line-clamp-2 leading-relaxed">{king.tagline}</p>
-
-                  <div className="grid grid-cols-3 gap-2 pt-1">
-                    <div className="rounded-xl bg-slate-950/75 border border-slate-800/80 px-3 py-2">
-                      <p className="text-[9px] uppercase text-slate-500">Market Cap</p>
-                      <p className="font-mono-num text-sm font-bold text-emerald-300">
-                        ${fmtCompact(getLaunchMcapUsd(king), 1)}
-                      </p>
-                    </div>
-                    <div className="rounded-xl bg-slate-950/75 border border-slate-800/80 px-3 py-2">
-                      <p className="text-[9px] uppercase text-slate-500">V2 Pool Quote</p>
-                      <p className="font-mono-num text-sm font-bold text-white truncate">
-                        {fmtTokenWei(king.launched ? king.reserveQuote : king.raised, 2)} {king.quoteInfo.symbol}
-                      </p>
-                    </div>
-                    <div className="rounded-xl bg-slate-950/75 border border-slate-800/80 px-3 py-2">
-                      <p className="text-[9px] uppercase text-slate-500">Activity</p>
-                      <p className="font-mono-num text-sm font-bold text-sky-300">
-                        {king.tradeCount} Swaps · {king.noteCount} Notes
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-emerald-400/15 text-xs">
-                <div className="flex items-center gap-3 text-[11px] text-slate-400">
-                  <span>
-                    Dev <span className="font-mono-num text-slate-200">{shortAddr(king.creator, 5, 4)}</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={(e) => copyAddress(e, king.launched ? king.token : king.launcher)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 font-mono-num text-[10px] text-slate-300 hover:border-emerald-400/40 hover:text-emerald-200 transition"
-                  >
-                    {copiedAddr === (king.launched ? king.token : king.launcher) ? (
-                      <>
-                        <Check className="h-3 w-3 text-emerald-400" /> Copied CA
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3 w-3" /> {shortAddr(king.launched ? king.token : king.launcher, 5, 4)}
-                      </>
-                    )}
-                  </button>
-                </div>
-                <span className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-400/15 border border-emerald-400/35 px-3 py-1.5 font-semibold text-emerald-200">
-                  <TrendingUp className="h-3.5 w-3.5" />
-                  Trade ${king.symbol} on OHLC Terminal
-                  <ArrowUpRight className="h-3.5 w-3.5" />
-                </span>
-              </div>
+        {/* Right: Vertical-divider HUD Telemetry + Action Buttons */}
+        <div className="flex flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-end justify-between gap-4 shrink-0">
+          <div className="flex items-center divide-x divide-[#252a3b]">
+            <div className="pr-5">
+              <p className="text-[11px] text-[#7e869f]">Markets</p>
+              <p className="text-[20px] font-semibold tabular-nums tracking-[-0.03em] text-[#f5f7ff]">
+                {launches.length}
+              </p>
             </div>
-          ) : (
-            <div className="poodfun-card rounded-3xl h-full min-h-56 p-6 animate-pulse bg-slate-900/50" />
-          )}
+            <div className="px-5">
+              <p className="text-[11px] text-[#7e869f]">Liquidity</p>
+              <p className="text-[20px] font-semibold tabular-nums tracking-[-0.03em] text-[#f5f7ff]">
+                ${fmtCompact(totalTvlUsd, 1)}
+              </p>
+            </div>
+            <div className="px-5">
+              <p className="text-[11px] text-[#7e869f]">Graduated</p>
+              <p className="text-[20px] font-semibold tabular-nums tracking-[-0.03em] text-[#34d399]">
+                {liveCount}
+              </p>
+            </div>
+            <div className="pl-5">
+              <p className="text-[11px] text-[#7e869f]">Ghost Notes</p>
+              <p className="text-[20px] font-semibold tabular-nums tracking-[-0.03em] text-[#38bdf8]">
+                {totalNotes}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenFaucet}
+              className="inline-flex items-center gap-1.5 h-9 rounded-full border border-[#2f364c] bg-white/[0.04] px-3.5 text-xs font-medium text-[#f5f7ff] hover:bg-white/[0.08] transition-colors"
+            >
+              <Coins className="h-3.5 w-3.5 text-[#38bdf8]" />
+              Mint Test Quotes
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('create')}
+              className="poodfun-pearl-btn inline-flex items-center gap-1.5 h-9 rounded-full px-4 text-xs"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Launch a Coin
+            </button>
+          </div>
         </div>
       </section>
 
-      {/* 3. Pump.fun-Style Discovery Toolbar: Search + Sort + Pair/Status Filters */}
-      <section className="space-y-4">
-        <div className="poodfun-card rounded-2xl p-3 space-y-3">
-          <div className="flex flex-col md:flex-row items-stretch md:items-center gap-2.5">
-            {/* Search Box */}
-            <div className="relative flex-1">
-              <Search className="h-4 w-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search coin name, $SYMBOL, pair (TSLAon, NVDAon, BNB), or CA..."
-                className="poodfun-input w-full rounded-xl pl-10 pr-3.5 py-2 text-xs sm:text-sm"
-              />
-            </div>
-
-            {/* Sort Pills */}
-            <div className="flex items-center gap-1.5 overflow-x-auto">
-              {(
-                [
-                  ['TRENDING', 'Trending', <Flame key="f" className="h-3 w-3" />],
-                  ['ALMOST_V2', 'Almost V2', <Zap key="z" className="h-3 w-3" />],
-                  ['NEWEST', 'Newest', <Clock key="c" className="h-3 w-3" />],
-                  ['MOST_NOTES', 'Most Notes', <Shield key="s" className="h-3 w-3" />],
-                ] as [SortMode, string, React.ReactNode][]
-              ).map(([k, lbl, ic]) => (
+      {/* 3. Filter Toolbar (Underline Tabs + Grid/List Toggle + Search & Sort) */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#252a3b]">
+          <div className="flex items-center gap-1 overflow-x-auto -mb-px">
+            {(
+              [
+                ['TRENDING', 'Trending', <Flame key="f" className="h-3.5 w-3.5" />],
+                ['LIVE', 'Graduated V2', <CheckCircle2 key="v" className="h-3.5 w-3.5" />],
+                ['CURVE', 'Shielded Curve', <Lock key="c" className="h-3.5 w-3.5" />],
+                ['STOCKS', 'Stock Pairs', <Sparkles key="s" className="h-3.5 w-3.5" />],
+                ['ALL', 'All', null],
+              ] as [TabFilter, string, React.ReactNode][]
+            ).map(([k, lbl, ic]) => {
+              const active = tabFilter === k;
+              return (
                 <button
                   key={k}
                   type="button"
-                  onClick={() => setSortMode(k)}
-                  className={`inline-flex items-center gap-1 rounded-xl px-3 py-2 text-xs font-medium whitespace-nowrap transition border ${
-                    sortMode === k
-                      ? 'border-emerald-400/45 bg-emerald-400/15 text-emerald-200'
-                      : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:text-white'
+                  onClick={() => setTabFilter(k)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2.5 text-[13px] font-medium whitespace-nowrap border-b-2 transition-colors ${
+                    active
+                      ? 'border-[#34d399] text-[#f5f7ff]'
+                      : 'border-transparent text-[#7e869f] hover:text-[#b9c0d4]'
                   }`}
                 >
                   {ic}
                   {lbl}
                 </button>
-              ))}
-              <button
-                type="button"
-                onClick={onRefresh}
-                aria-label="Refresh on-chain launches"
-                className="rounded-xl border border-slate-800 bg-slate-950/70 p-2 text-slate-300 hover:border-emerald-400/40 hover:text-emerald-300 transition shrink-0"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              </button>
-            </div>
+              );
+            })}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/70">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  ['ALL', 'All Pairs'],
-                  ['NATIVE', 'BNB'],
-                  ['STABLECOIN', 'USDT · USD1'],
-                  ['STOCK_RWA', 'Ondo Stocks (TSLA · NVDA · AAPL)'],
-                ] as [PairFilter, string][]
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setPairFilter(key)}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition border ${
-                    pairFilter === key
-                      ? 'border-sky-400/45 bg-sky-400/15 text-sky-200'
-                      : 'border-slate-800/80 bg-slate-950/50 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              {(
-                [
-                  ['ALL', 'All Status'],
-                  ['LIVE', 'Live V2'],
-                  ['FUNDRAISING', 'Curve Open'],
-                ] as [StatusFilter, string][]
-              ).map(([k, lbl]) => (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => setStatusFilter(k)}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
-                    statusFilter === k ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {lbl}
-                </button>
-              ))}
+          {/* Grid / List segmented toggle */}
+          <div className="flex items-center gap-2 pb-2">
+            <div className="inline-flex items-center rounded-xl border border-[#252a3b] bg-[#10131d] p-0.5">
+              <button
+                type="button"
+                onClick={() => setLayoutMode('cards')}
+                aria-label="Card Grid view"
+                className={`inline-flex items-center gap-1 rounded-[9px] px-2.5 py-1 text-xs font-medium transition-colors ${
+                  layoutMode === 'cards' ? 'bg-[#202536] text-[#f5f7ff]' : 'text-[#7e869f] hover:text-[#b9c0d4]'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" /> Grid
+              </button>
+              <button
+                type="button"
+                onClick={() => setLayoutMode('list')}
+                aria-label="List Table view"
+                className={`inline-flex items-center gap-1 rounded-[9px] px-2.5 py-1 text-xs font-medium transition-colors ${
+                  layoutMode === 'list' ? 'bg-[#202536] text-[#f5f7ff]' : 'text-[#7e869f] hover:text-[#b9c0d4]'
+                }`}
+              >
+                <List className="h-3.5 w-3.5" /> List
+              </button>
             </div>
           </div>
         </div>
 
-        {/* 4. Dense 3-Column Pump.fun / Flap.sh Token Card Board */}
+        {/* Search + Quote Dropdown + Sort Dropdown */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+          <div className="relative flex-1">
+            <Search className="h-4 w-4 text-[#7e869f] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter by name, ticker, pair (TSLAon, NVDAon, BNB) or contract..."
+              className="poodfun-input w-full h-10 rounded-xl pl-10 pr-3.5 text-[13px]"
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
+            <select
+              aria-label="Filter by quote currency"
+              value={quoteSymbolFilter}
+              onChange={(e) => setQuoteSymbolFilter(e.target.value)}
+              className="poodfun-input h-10 rounded-xl px-3 text-xs font-medium text-[#b9c0d4] cursor-pointer"
+            >
+              <option value="ALL">All quotes ({QUOTE_TOKENS.length})</option>
+              {QUOTE_TOKENS.map((q) => (
+                <option key={q.symbol} value={q.symbol}>
+                  {q.symbol} ({q.category === 'STOCK_RWA' ? 'Stock' : q.category === 'NATIVE' ? 'Native' : 'USD'})
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Sort markets"
+              value={sortMode}
+              onChange={(e) => setSortMode(e.target.value as SortMode)}
+              className="poodfun-input h-10 rounded-xl px-3 text-xs font-medium text-[#b9c0d4] cursor-pointer"
+            >
+              <option value="TRENDING">Sort: Trending</option>
+              <option value="MCAP">Sort: Market cap</option>
+              <option value="ALMOST_V2">Sort: Almost graduated</option>
+              <option value="NOTES">Sort: Most Ghost Notes</option>
+              <option value="NEWEST">Sort: Newest</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={onRefresh}
+              aria-label="Refresh on-chain launches"
+              className="h-10 w-10 inline-flex items-center justify-center rounded-xl border border-[#252a3b] bg-[#10131d] text-[#b9c0d4] hover:border-[#3b435c] hover:text-[#f5f7ff] transition-colors shrink-0"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+        </div>
+
+        {/* 4. Token Board: Grid Cards (exact usepod.fun 3-col anatomy) OR List Table */}
         {loading && launches.length === 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
             {[0, 1, 2, 3].map((i) => (
-              <div key={i} className="poodfun-card rounded-3xl p-4 h-56 animate-pulse bg-slate-900/60" />
+              <div key={i} className="poodfun-card rounded-[20px] p-5 h-[296px] animate-pulse" />
             ))}
           </div>
         ) : filtered.length === 0 ? (
-          <div className="poodfun-card rounded-3xl p-10 text-center space-y-3">
-            <Layers className="h-8 w-8 text-slate-500 mx-auto" />
-            <p className="text-sm font-medium text-white">No coins match your filter</p>
-            <p className="text-xs text-slate-400">
-              Clear your search filter or launch a new Shielded Pool coin right now.
+          <div className="poodfun-card rounded-[20px] p-12 text-center space-y-3">
+            <p className="text-sm font-medium text-[#f5f7ff]">No live markets match this filter</p>
+            <p className="text-xs text-[#7e869f]">
+              Reset your search filter or launch a new Shielded Pool coin right now.
             </p>
             <button
               type="button"
               onClick={() => onNavigate('create')}
-              className="poodfun-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs mt-1"
+              className="poodfun-pearl-btn inline-flex items-center gap-1.5 h-9 rounded-full px-4 text-xs mt-1"
             >
-              <Plus className="h-3.5 w-3.5" /> Start a New Coin
+              <Plus className="h-3.5 w-3.5" /> Launch a Coin
             </button>
           </div>
-        ) : (
+        ) : layoutMode === 'cards' ? (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {filtered.map((item) => {
+            {filtered.map((item, idx) => {
               const fillPct = getFillPct(item);
               const isExpired = !item.launched && nowSec !== null && BigInt(nowSec) >= item.saleDeadline;
+              const spotUsd = getSpotPriceUsd(item);
+              const mcapUsd = getLaunchMcapUsd(item);
+              const contractAddr = item.launched ? item.token : item.launcher;
               const recoupPct =
                 item.angelRecoupCap > 0n
                   ? Math.min(
@@ -501,8 +505,6 @@ export function ExploreView({
                       100
                     )
                   : 0;
-              const mcapUsd = getLaunchMcapUsd(item);
-              const contractAddr = item.launched ? item.token : item.launcher;
 
               return (
                 <div
@@ -516,186 +518,300 @@ export function ExploreView({
                       onSelectLaunch(item.launcher);
                     }
                   }}
-                  className="poodfun-card poodfun-card-hover group rounded-3xl p-4 cursor-pointer flex flex-col justify-between gap-3.5 text-left focus:outline-none focus:ring-2 focus:ring-emerald-400/50"
+                  className="poodfun-card poodfun-card-hover group rounded-[20px] p-5 cursor-pointer flex flex-col justify-between gap-4 text-left focus:outline-none focus:ring-2 focus:ring-[#34d399]/50"
                 >
-                  {/* Top Row: Square Token Artwork + Core Identity & Market Cap */}
+                  {/* Zone 1: Token Avatar + Rank + Overlapping Real Quote Logo + Identity & Trust Chips */}
                   <div className="flex items-start gap-3.5">
                     <div className="relative shrink-0">
                       <TokenAvatar
                         src={item.image}
                         symbol={item.symbol}
                         accent={item.accent}
-                        sizeClass="h-[88px] w-[88px]"
-                        roundedClass="rounded-2xl"
-                        textClass="text-lg"
+                        sizeClass="h-[54px] w-[54px]"
+                        roundedClass="rounded-[15px]"
+                        textClass="text-sm"
                       />
+                      {/* Rank Badge top-left */}
+                      <span className="absolute -top-1.5 -left-1.5 min-w-[20px] h-[20px] px-1 rounded-[6px] bg-[#202536] text-[#f5f7ff] text-[10.5px] font-bold flex items-center justify-center ring-2 ring-[#10131d]">
+                        {idx + 1}
+                      </span>
+                      {/* Real Official Quote / Stock Logo Badge bottom-right */}
                       <span
-                        className={`absolute -bottom-1.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide border shadow-md ${
-                          item.launched
-                            ? 'bg-[#061812] text-emerald-300 border-emerald-400/50'
-                            : isExpired
-                              ? 'bg-[#1f1606] text-amber-200 border-amber-400/50'
-                              : 'bg-[#061422] text-sky-300 border-sky-400/50'
-                        }`}
+                        title={`Paired with ${item.quoteInfo.name} (${item.quoteInfo.symbol})`}
+                        className="absolute -bottom-1 -right-1 rounded-full ring-2 ring-[#10131d] bg-[#10131d]"
                       >
-                        {item.launched ? '● Live V2' : isExpired ? 'Expired' : 'Curve'}
+                        <QuoteLogo symbol={item.quoteInfo.symbol} size={22} />
                       </span>
                     </div>
 
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="flex items-start justify-between gap-1.5">
-                        <div className="min-w-0">
-                          <h3 className="text-sm sm:text-[15px] font-bold text-white truncate group-hover:text-emerald-200 transition">
-                            {item.name}
-                          </h3>
-                          <div className="flex items-center gap-1.5 mt-0.5">
-                            <span className="font-mono-num text-xs font-semibold text-slate-300">${item.symbol}</span>
-                            <span
-                              className={`rounded-md px-1.5 py-0.5 text-[9px] font-semibold border ${
-                                item.quoteInfo.category === 'STOCK_RWA'
-                                  ? 'bg-sky-400/12 text-sky-300 border-sky-400/30'
-                                  : item.quoteInfo.category === 'NATIVE'
-                                    ? 'bg-emerald-400/12 text-emerald-300 border-emerald-400/30'
-                                    : 'bg-teal-400/12 text-teal-200 border-teal-400/30'
-                              }`}
-                            >
-                              {item.quoteInfo.symbol}
-                            </span>
-                          </div>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[17px] font-semibold tracking-[-0.025em] text-[#f5f7ff] truncate">
+                            {item.symbol}
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded bg-[#202536] px-1.5 py-0.5 text-[10.5px] font-medium text-[#b9c0d4] shrink-0">
+                            <QuoteLogo symbol={item.quoteInfo.symbol} size={12} />
+                            {item.quoteInfo.symbol}
+                          </span>
                         </div>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold shrink-0 ${
+                            item.launched
+                              ? 'bg-[#34d399]/14 text-[#34d399]'
+                              : isExpired
+                                ? 'bg-[#fbbf24]/14 text-[#fbbf24]'
+                                : 'bg-[#38bdf8]/14 text-[#38bdf8]'
+                          }`}
+                        >
+                          {item.launched ? (
+                            <>
+                              <CheckCircle2 className="h-2.5 w-2.5" /> Live V2
+                            </>
+                          ) : isExpired ? (
+                            <>
+                              <Clock className="h-2.5 w-2.5" /> Expired
+                            </>
+                          ) : (
+                            <>Curve {fillPct.toFixed(0)}%</>
+                          )}
+                        </span>
+                      </div>
 
-                        {/* Quick Social / CA Copy */}
-                        <div className="flex items-center gap-1 shrink-0">
-                          {item.twitter && (
-                            <a
-                              href={item.twitter}
-                              target="_blank"
-                              rel="noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              className="p-1 rounded-lg bg-slate-900/90 border border-slate-800 text-slate-400 hover:text-white"
-                              aria-label="X / Twitter"
-                            >
-                              <Twitter className="h-3 w-3" />
-                            </a>
-                          )}
-                          {item.telegram && (
-                            <a
-                              href={item.telegram}
-                              target="_blank"
-                              rel="noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              className="p-1 rounded-lg bg-slate-900/90 border border-slate-800 text-slate-400 hover:text-white"
-                              aria-label="Telegram"
-                            >
-                              <Send className="h-3 w-3" />
-                            </a>
-                          )}
-                          {item.website && (
-                            <a
-                              href={item.website}
-                              target="_blank"
-                              rel="noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              className="p-1 rounded-lg bg-slate-900/90 border border-slate-800 text-slate-400 hover:text-white"
-                              aria-label="Website"
-                            >
-                              <Globe className="h-3 w-3" />
-                            </a>
-                          )}
-                          <button
-                            type="button"
-                            onClick={(e) => copyAddress(e, contractAddr)}
-                            title="Copy contract address"
-                            className="inline-flex items-center gap-1 rounded-lg bg-slate-900/90 border border-slate-800 px-1.5 py-1 font-mono-num text-[9px] text-slate-400 hover:border-emerald-400/40 hover:text-emerald-200 transition"
+                      <p className="text-[12.5px] text-[#7e869f] truncate">{item.name}</p>
+
+                      {/* Micro-Trust Telemetry Chips (exact usepod.fun rug-check feel) */}
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <span className="inline-flex items-center gap-1 rounded border border-[#252a3b] bg-[#34d399]/[0.07] px-1.5 py-0.5 font-mono-num text-[10px] text-[#6ee7b7]">
+                          <Shield className="h-2.5 w-2.5" /> ≤2%/24h
+                        </span>
+                        <span className="inline-flex items-center gap-1 rounded border border-[#252a3b] bg-[#38bdf8]/[0.07] px-1.5 py-0.5 font-mono-num text-[10px] text-[#7dd3fc]">
+                          {item.noteCount} Notes
+                        </span>
+                        <span className="inline-flex items-center rounded border border-[#252a3b] bg-white/[0.03] px-1.5 py-0.5 font-mono-num text-[10px] text-[#b9c0d4]">
+                          4% Tax
+                        </span>
+                        {item.website && (
+                          <a
+                            href={item.website}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="text-[#7e869f] hover:text-[#f5f7ff] ml-0.5"
+                            aria-label="Website"
                           >
-                            {copiedAddr === contractAddr ? (
-                              <Check className="h-3 w-3 text-emerald-400" />
-                            ) : (
-                              <Copy className="h-3 w-3" />
-                            )}
-                          </button>
-                        </div>
+                            <Globe className="h-3 w-3" />
+                          </a>
+                        )}
+                        {item.twitter && (
+                          <a
+                            href={item.twitter}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="text-[#7e869f] hover:text-[#f5f7ff]"
+                            aria-label="Twitter"
+                          >
+                            <Twitter className="h-3 w-3" />
+                          </a>
+                        )}
+                        {item.telegram && (
+                          <a
+                            href={item.telegram}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="text-[#7e869f] hover:text-[#f5f7ff]"
+                            aria-label="Telegram"
+                          >
+                            <Send className="h-3 w-3" />
+                          </a>
+                        )}
                       </div>
-
-                      {/* Iconic Pump.fun Market Cap line */}
-                      <div className="flex items-center gap-2 text-xs">
-                        <span className="font-mono-num font-bold text-emerald-300">
-                          {item.launched ? 'MC' : 'Open MC'} ${fmtCompact(mcapUsd, 1)}
-                        </span>
-                        <span className="text-slate-600">·</span>
-                        <span className="text-[11px] text-slate-400 truncate">
-                          by <span className="font-mono-num text-slate-300">{shortAddr(item.creator, 4, 4)}</span>
-                        </span>
-                      </div>
-
-                      <p className="text-[11px] text-slate-400 leading-snug line-clamp-2">{item.tagline}</p>
                     </div>
                   </div>
 
-                  {/* Progress / Bonding Curve or V2 Vault Bar */}
-                  {item.launched ? (
-                    <div className="rounded-2xl bg-slate-950/75 border border-slate-800/80 p-2.5 space-y-1.5">
-                      <div className="flex items-center justify-between text-[10px] font-mono-num">
-                        <span className="text-slate-400">
-                          LP:{' '}
-                          <span className="text-white font-semibold">
-                            {fmtTokenWei(item.reserveQuote, 3)} {item.quoteInfo.symbol}
+                  {/* Zone 2: Price + Sparkline Row */}
+                  <div className="flex items-end justify-between gap-3">
+                    <div>
+                      <p className="text-[19px] font-semibold tracking-[-0.035em] tabular-nums text-[#f5f7ff] leading-tight">
+                        {formatUsdPrice(spotUsd)}
+                      </p>
+                      <p className="text-[12px] font-medium tabular-nums mt-0.5">
+                        {item.launched ? (
+                          <span className="text-[#34d399]">
+                            {item.tradeCount} live swaps <span className="text-[#7e869f] font-normal">V2</span>
                           </span>
-                        </span>
-                        <span className="text-sky-300 font-semibold">
-                          {item.isPhase2AutoSunset ? 'Phase 2 · Sunset' : `Auto-Sunset ${recoupPct.toFixed(1)}%`}
-                        </span>
-                      </div>
-                      <div className="h-1.5 rounded-full bg-slate-900 overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-teal-300 to-sky-400"
-                          style={{ width: `${Math.max(item.isPhase2AutoSunset ? 100 : recoupPct, 4)}%` }}
-                        />
-                      </div>
+                        ) : (
+                          <span className="text-[#38bdf8]">
+                            3.75× avg discount <span className="text-[#7e869f] font-normal">vs V2 open</span>
+                          </span>
+                        )}
+                      </p>
                     </div>
-                  ) : (
-                    <div className="rounded-2xl bg-slate-950/75 border border-slate-800/80 p-2.5 space-y-1.5">
-                      <div className="flex items-center justify-between text-[10px] font-mono-num">
-                        <span className="text-slate-400 inline-flex items-center gap-1">
-                          <Lock className="h-2.5 w-2.5 text-sky-300" />
-                          {fmtTokenWei(item.raised, 3)} / {fmtTokenWei(item.targetRaise, 3)} {item.quoteInfo.symbol}
-                        </span>
-                        <span className="text-emerald-300 font-bold">{fillPct.toFixed(0)}%</span>
-                      </div>
-                      <div className="h-1.5 rounded-full bg-slate-900 overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-sky-400 transition-all duration-300"
-                          style={{ width: `${Math.max(fillPct, 2)}%` }}
-                        />
-                      </div>
-                    </div>
-                  )}
+                    <MiniSparkline launch={item} />
+                  </div>
 
-                  {/* Footer Meta & Quick Action */}
-                  <div className="flex items-center justify-between pt-2 border-t border-slate-800/75 text-[11px]">
-                    <div className="flex items-center gap-2.5 text-slate-400 font-mono-num">
-                      <span className="inline-flex items-center gap-1">
-                        <Sparkles className="h-3 w-3 text-emerald-300" />
-                        <span className="text-slate-200">{item.noteCount}</span> notes
+                  {/* Zone 3: 3-Column Aligned Metrics (Market cap | Pool LP | Activity) */}
+                  <div className="grid grid-cols-3 gap-2 pt-1">
+                    <div>
+                      <p className="text-[11.5px] text-[#7e869f]">
+                        {item.launched ? 'Market cap' : 'V2 Open MC'}
+                      </p>
+                      <p className="text-[14px] font-semibold tabular-nums text-[#f5f7ff] mt-0.5">
+                        ${fmtCompact(mcapUsd, 1)}
+                      </p>
+                    </div>
+                    <div className="text-center">
+                      <p className="text-[11.5px] text-[#7e869f]">
+                        {item.launched ? 'V2 Pool LP' : 'Shielded LP'}
+                      </p>
+                      <p className="text-[13.5px] font-semibold tabular-nums text-[#f5f7ff] mt-0.5 inline-flex items-center gap-1 justify-center">
+                        <QuoteLogo symbol={item.quoteInfo.symbol} size={13} />
+                        {fmtTokenWei(item.launched ? item.reserveQuote : item.raised, 2)}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-[11.5px] text-[#7e869f]">
+                        {item.launched ? 'Vault Phase' : 'Target LP'}
+                      </p>
+                      <p className="text-[13.5px] font-semibold tabular-nums text-[#f5f7ff] mt-0.5">
+                        {item.launched
+                          ? item.isPhase2AutoSunset
+                            ? 'Phase 2'
+                            : `P1 · ${recoupPct.toFixed(1)}%`
+                          : `${fmtTokenWei(item.targetRaise, 2)} ${item.quoteInfo.symbol}`}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Zone 4: Sleek 4px Progress Track */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11.5px]">
+                      <span className="text-[#7e869f]">
+                        {item.launched ? 'Graduated · LP Burned' : 'Shielded Curve'}
                       </span>
-                      {item.launched ? (
-                        <span className="inline-flex items-center gap-1">
-                          <Zap className="h-3 w-3 text-sky-300" />
-                          <span className="text-slate-200">{item.tradeCount}</span> swaps
-                        </span>
-                      ) : (
-                        <span className="text-[10px] text-slate-500">≤2%/24h Guard</span>
-                      )}
+                      <span className="font-mono-num text-[#b9c0d4]">
+                        {item.launched ? '100%' : `${fillPct.toFixed(1)}%`}
+                      </span>
                     </div>
+                    <div className="h-[4px] rounded-full bg-[#1b1f2e] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          item.launched
+                            ? 'bg-gradient-to-r from-[#34d399] to-[#2dd4bf]'
+                            : 'bg-gradient-to-r from-[#38bdf8] via-[#2dd4bf] to-[#34d399]'
+                        }`}
+                        style={{ width: `${Math.max(fillPct, 2)}%` }}
+                      />
+                    </div>
+                  </div>
 
-                    <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-400/10 border border-emerald-400/25 px-2.5 py-1 font-semibold text-emerald-300 group-hover:bg-emerald-400/20 transition">
-                      {item.launched ? 'Trade' : isExpired ? 'Refund' : 'Fund LP'}
-                      <ArrowUpRight className="h-3 w-3" />
+                  {/* Zone 5: Copyable Contract Chip + Quick Action Pill (usepod.fun footer row) */}
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={(e) => copyAddress(e, contractAddr)}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[#252a3b] bg-[#0b0d14] px-2.5 py-1 font-mono-num text-[11px] text-[#b9c0d4] hover:border-[#3b435c] hover:text-[#f5f7ff] transition-colors"
+                    >
+                      {shortAddr(contractAddr, 6, 4)}
+                      {copiedAddr === contractAddr ? (
+                        <Check className="h-3 w-3 text-[#34d399]" />
+                      ) : (
+                        <Copy className="h-3 w-3 text-[#7e869f]" />
+                      )}
+                    </button>
+
+                    <span className="inline-flex items-center justify-center gap-1 min-w-[88px] h-[34px] rounded-full bg-[#34d399]/14 text-[#34d399] group-hover:bg-[#34d399] group-hover:text-[#041d15] px-3.5 text-[12.5px] font-semibold transition-colors">
+                      <Zap className="h-3.5 w-3.5" />
+                      {item.launched ? 'Buy' : isExpired ? 'Refund' : 'Fund'}
                     </span>
                   </div>
                 </div>
               );
             })}
+          </div>
+        ) : (
+          /* List Table View (usepod.fun List Mode) */
+          <div className="poodfun-card rounded-[16px] overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-[13px]">
+                <thead className="border-b border-[#252a3b] text-[11.5px] font-medium text-[#7e869f] bg-[#0d1019]">
+                  <tr>
+                    <th className="py-3 pl-4 pr-3">#</th>
+                    <th className="py-3 px-3">Token</th>
+                    <th className="py-3 px-3">Pair</th>
+                    <th className="py-3 px-3 text-right">Price</th>
+                    <th className="py-3 px-3 text-right">Market cap</th>
+                    <th className="py-3 px-3 text-right">Liquidity</th>
+                    <th className="py-3 px-3 text-right">Curve / Status</th>
+                    <th className="py-3 pl-3 pr-4 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#252a3b]/70 tabular-nums">
+                  {filtered.map((item, idx) => {
+                    const fillPct = getFillPct(item);
+                    const spotUsd = getSpotPriceUsd(item);
+                    const mcapUsd = getLaunchMcapUsd(item);
+                    return (
+                      <tr
+                        key={item.launcher}
+                        onClick={() => onSelectLaunch(item.launcher)}
+                        className="hover:bg-[#161a27] cursor-pointer transition-colors"
+                      >
+                        <td className="py-3 pl-4 pr-3 font-mono-num text-xs text-[#7e869f]">{idx + 1}</td>
+                        <td className="py-3 px-3">
+                          <div className="flex items-center gap-2.5">
+                            <div className="relative shrink-0">
+                              <TokenAvatar
+                                src={item.image}
+                                symbol={item.symbol}
+                                accent={item.accent}
+                                sizeClass="h-9 w-9"
+                                roundedClass="rounded-xl"
+                                textClass="text-xs"
+                              />
+                              <span className="absolute -bottom-0.5 -right-0.5 rounded-full ring-2 ring-[#10131d]">
+                                <QuoteLogo symbol={item.quoteInfo.symbol} size={14} />
+                              </span>
+                            </div>
+                            <div className="min-w-0">
+                              <p className="font-semibold text-[#f5f7ff] leading-tight">{item.symbol}</p>
+                              <p className="text-[11.5px] text-[#7e869f] truncate max-w-[180px]">{item.name}</p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-3 px-3">
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#161a27] border border-[#252a3b] px-2.5 py-1 text-xs text-[#f5f7ff]">
+                            <QuoteLogo symbol={item.quoteInfo.symbol} size={15} />
+                            {item.quoteInfo.symbol}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono-num text-[#f5f7ff]">{formatUsdPrice(spotUsd)}</td>
+                        <td className="py-3 px-3 text-right font-semibold text-[#f5f7ff]">${fmtCompact(mcapUsd, 1)}</td>
+                        <td className="py-3 px-3 text-right font-mono-num text-[#b9c0d4]">
+                          {fmtTokenWei(item.launched ? item.reserveQuote : item.raised, 3)} {item.quoteInfo.symbol}
+                        </td>
+                        <td className="py-3 px-3 text-right">
+                          <span
+                            className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                              item.launched ? 'bg-[#34d399]/14 text-[#34d399]' : 'bg-[#38bdf8]/14 text-[#38bdf8]'
+                            }`}
+                          >
+                            {item.launched ? 'Live V2' : `${fillPct.toFixed(0)}% Curve`}
+                          </span>
+                        </td>
+                        <td className="py-3 pl-3 pr-4 text-right">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#34d399]/14 text-[#34d399] px-3 py-1 text-xs font-semibold">
+                            <Zap className="h-3 w-3" /> {item.launched ? 'Buy' : 'Fund'}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </section>

@@ -1,0 +1,698 @@
+[
+  {
+    "name": "PoodfunGhostLauncherFactory (Canonical)",
+    "address": "0x37638a3399EB4F635f2C4385598B40Ff49210329",
+    "contract": "src/poodfun/PoodfunGhostLauncherFactory.sol:PoodfunGhostLauncherFactory",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "b9ba7b54-5123-4cc6-ad8b-63ce458183c9",
+      "jobStartTime": "2026-12-16T15:15:51Z",
+      "jobFinishTime": "2026-12-16T15:16:04Z",
+      "compilationTime": "6257",
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0x37638a3399EB4F635f2C4385598B40Ff49210329",
+        "verifiedAt": "2026-12-16T15:16:04Z",
+        "matchId": "62261744"
+      }
+    }
+  },
+  {
+    "name": "PoodfunGhostLauncher Beacon (Canonical)",
+    "address": "0x85665d78120eCfe3D7883EF258F047a9f6613Be2",
+    "contract": "solady/src/utils/UpgradeableBeacon.sol:UpgradeableBeacon",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "96a2f446-27cd-44bc-b433-eecec469edee",
+      "jobStartTime": "2026-12-16T15:16:06Z",
+      "jobFinishTime": "2026-12-16T15:16:09Z",
+      "compilationTime": "247",
+      "externalVerifications": {
+        "etherscan": {
+          "verificationId": "sdiqpssfkdujnkjrvtkyx32k6qjxjjbqgnszvu3cuhnzyvwsut",
+          "statusUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=checkverifystatus&guid=sdiqpssfkdujnkjrvtkyx32k6qjxjjbqgnszvu3cuhnzyvwsut",
+          "explorerUrl": "https://testnet.bscscan.com//address/0x85665d78120eCfe3D7883EF258F047a9f6613Be2",
+          "contractApiUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=getabi&address=0x85665d78120eCfe3D7883EF258F047a9f6613Be2"
+        }
+      },
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0x85665d78120eCfe3D7883EF258F047a9f6613Be2",
+        "verifiedAt": "2026-12-16T15:16:09Z",
+        "matchId": "62261747"
+      }
+    }
+  },
+  {
+    "name": "PoodfunGhostLauncher Impl (Canonical)",
+    "address": "0x2C7D45250E4D7B6bD9212CAAD91E438AC074C583",
+    "contract": "src/poodfun/PoodfunGhostLauncher.sol:PoodfunGhostLauncher",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "6d688104-b960-46f2-ba8a-40643302b895",
+      "jobStartTime": "2026-12-16T15:16:12Z",
+      "jobFinishTime": "2026-12-16T15:16:15Z",
+      "compilationTime": "2512",
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0x2C7D45250E4D7B6bD9212CAAD91E438AC074C583",
+        "verifiedAt": "2026-12-16T15:16:15Z",
+        "matchId": "62261750"
+      }
+    }
+  },
+  {
+    "name": "PoodfunGhostVaultFactory (Canonical)",
+    "address": "0x13ef278887858403e004545d25d773B243179532",
+    "contract": "src/poodfun/PoodfunGhostVaultFactory.sol:PoodfunGhostVaultFactory",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "c2f1cfaf-981a-4076-bcd5-efdbc9fd7999",
+      "jobStartTime": "2026-12-16T15:16:17Z",
+      "jobFinishTime": "2026-12-16T15:16:43Z",
+      "compilationTime": "14921",
+      "externalVerifications": {
+        "etherscan": {
+          "verificationId": "suzi7n8nh3ajczwqhevqc9whppqenwsiwtisilahw5dwsdwd85",
+          "statusUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=checkverifystatus&guid=suzi7n8nh3ajczwqhevqc9whppqenwsiwtisilahw5dwsdwd85",
+          "explorerUrl": "https://testnet.bscscan.com//address/0x13ef278887858403e004545d25d773B243179532",
+          "contractApiUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=getabi&address=0x13ef278887858403e004545d25d773B243179532"
+        }
+      },
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0x13ef278887858403e004545d25d773B243179532",
+        "verifiedAt": "2026-12-16T15:16:43Z",
+        "matchId": "62261768"
+      }
+    }
+  },
+  {
+    "name": "PoodfunGhostVault Beacon (Canonical)",
+    "address": "0x86AE36B48f417e9889fb7C46ddE739C4eebA755F",
+    "contract": "solady/src/utils/UpgradeableBeacon.sol:UpgradeableBeacon",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "6b657cdb-10cf-4da2-b648-f4bb78ab2c2b",
+      "jobStartTime": "2026-12-16T15:16:48Z",
+      "jobFinishTime": "2026-12-16T15:16:49Z",
+      "compilationTime": "199",
+      "externalVerifications": {
+        "etherscan": {
+          "verificationId": "ri27hjzruiyuzkatn9f4yxudu7v1fbsc6j5agpkasshsjb5ijz",
+          "statusUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=checkverifystatus&guid=ri27hjzruiyuzkatn9f4yxudu7v1fbsc6j5agpkasshsjb5ijz",
+          "explorerUrl": "https://testnet.bscscan.com//address/0x86AE36B48f417e9889fb7C46ddE739C4eebA755F",
+          "contractApiUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=getabi&address=0x86AE36B48f417e9889fb7C46ddE739C4eebA755F"
+        }
+      },
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0x86AE36B48f417e9889fb7C46ddE739C4eebA755F",
+        "verifiedAt": "2026-12-16T15:16:49Z",
+        "matchId": "62261769"
+      }
+    }
+  },
+  {
+    "name": "PoodfunGhostVault Impl (Canonical)",
+    "address": "0xDD6352552E7F2E032b7d54DB4FE07d1459e05850",
+    "contract": "src/poodfun/PoodfunGhostVault.sol:PoodfunGhostVault",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "6e4e8477-bc64-4731-90fb-d4a4b6ab49c7",
+      "jobStartTime": "2026-12-16T15:16:54Z",
+      "jobFinishTime": "2026-12-16T15:17:05Z",
+      "compilationTime": "5332",
+      "externalVerifications": {
+        "etherscan": {
+          "verificationId": "qmn5xkendbdzcirlngfzlyqgc6ecwj3dgfm6q2ckwtcantqzty",
+          "statusUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=checkverifystatus&guid=qmn5xkendbdzcirlngfzlyqgc6ecwj3dgfm6q2ckwtcantqzty",
+          "explorerUrl": "https://testnet.bscscan.com//address/0xDD6352552E7F2E032b7d54DB4FE07d1459e05850",
+          "contractApiUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=getabi&address=0xDD6352552E7F2E032b7d54DB4FE07d1459e05850"
+        }
+      },
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0xDD6352552E7F2E032b7d54DB4FE07d1459e05850",
+        "verifiedAt": "2026-12-16T15:17:05Z",
+        "matchId": "62261790"
+      }
+    }
+  },
+  {
+    "name": "PoodfunTestnetTokenDock",
+    "address": "0x89cA962F812f901134cf5786ee595ABD8ad3EfeE",
+    "contract": "src/testnet/PoodfunTestnetPortal.sol:PoodfunTestnetTokenDock",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "88796c14-b48b-454d-bbed-b76ea9bd0200",
+      "jobStartTime": "2026-12-16T15:17:09Z",
+      "jobFinishTime": "2026-12-16T15:17:09Z",
+      "compilationTime": "351",
+      "externalVerifications": {
+        "etherscan": {
+          "verificationId": "mp3jernhts6djtyzimwjwm4v4tnei9gf9xxebm2vi8zleiaicn",
+          "statusUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=checkverifystatus&guid=mp3jernhts6djtyzimwjwm4v4tnei9gf9xxebm2vi8zleiaicn",
+          "explorerUrl": "https://testnet.bscscan.com//address/0x89cA962F812f901134cf5786ee595ABD8ad3EfeE",
+          "contractApiUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=getabi&address=0x89cA962F812f901134cf5786ee595ABD8ad3EfeE"
+        }
+      },
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0x89cA962F812f901134cf5786ee595ABD8ad3EfeE",
+        "verifiedAt": "2026-12-16T15:17:09Z",
+        "matchId": "62261791"
+      }
+    }
+  },
+  {
+    "name": "PoodfunTestnetPortal",
+    "address": "0xE5f87044d6c8aAAF1Ef62C00F8d779a22b70Dc80",
+    "contract": "src/testnet/PoodfunTestnetPortal.sol:PoodfunTestnetPortal",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "1cbfdede-bc2d-41b9-abad-573f56e8f8b9",
+      "jobStartTime": "2026-12-16T15:17:13Z",
+      "jobFinishTime": "2026-12-16T15:17:20Z",
+      "compilationTime": "3119",
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0xE5f87044d6c8aAAF1Ef62C00F8d779a22b70Dc80",
+        "verifiedAt": "2026-12-16T15:17:20Z",
+        "matchId": "62261794"
+      }
+    }
+  },
+  {
+    "name": "PoodfunGhostLauncherFactory (Testnet Hub)",
+    "address": "0x67C9678b6610db20F4a2B03756f48cfE70987F63",
+    "contract": "src/poodfun/PoodfunGhostLauncherFactory.sol:PoodfunGhostLauncherFactory",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "60124c50-9225-45d1-ae29-c9d2b3a8a95f",
+      "jobStartTime": "2026-12-16T15:17:22Z",
+      "jobFinishTime": "2026-12-16T15:17:41Z",
+      "compilationTime": "11084",
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0x67C9678b6610db20F4a2B03756f48cfE70987F63",
+        "verifiedAt": "2026-12-16T15:17:41Z",
+        "matchId": "62261816"
+      }
+    }
+  },
+  {
+    "name": "PoodfunGhostLauncher Beacon (Testnet Hub)",
+    "address": "0x1A373693b84571bC211EaACe2F27dCFAB5B0B606",
+    "contract": "solady/src/utils/UpgradeableBeacon.sol:UpgradeableBeacon",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "0b12dd25-77e4-46f5-8388-3a392b440249",
+      "jobStartTime": "2026-12-16T15:17:44Z",
+      "jobFinishTime": "2026-12-16T15:17:46Z",
+      "compilationTime": "216",
+      "externalVerifications": {
+        "etherscan": {
+          "verificationId": "4hwd9nwytnkxdvaljcavxb4vk4y33ndgycxl3wuz3ks2t6ny61",
+          "statusUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=checkverifystatus&guid=4hwd9nwytnkxdvaljcavxb4vk4y33ndgycxl3wuz3ks2t6ny61",
+          "explorerUrl": "https://testnet.bscscan.com//address/0x1A373693b84571bC211EaACe2F27dCFAB5B0B606",
+          "contractApiUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=getabi&address=0x1A373693b84571bC211EaACe2F27dCFAB5B0B606"
+        }
+      },
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0x1A373693b84571bC211EaACe2F27dCFAB5B0B606",
+        "verifiedAt": "2026-12-16T15:17:46Z",
+        "matchId": "62261819"
+      }
+    }
+  },
+  {
+    "name": "PoodfunGhostLauncher Impl (Testnet Hub)",
+    "address": "0x4f6500Fb8f6AAF44BA099822c0a5Be1A7d0a8762",
+    "contract": "src/poodfun/PoodfunGhostLauncher.sol:PoodfunGhostLauncher",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "0b8966b0-09c6-4d94-b28c-755fe280ec8e",
+      "jobStartTime": "2026-12-16T15:17:49Z",
+      "jobFinishTime": "2026-12-16T15:17:52Z",
+      "compilationTime": "2839",
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0x4f6500Fb8f6AAF44BA099822c0a5Be1A7d0a8762",
+        "verifiedAt": "2026-12-16T15:17:52Z",
+        "matchId": "62261829"
+      }
+    }
+  },
+  {
+    "name": "PoodfunGhostVaultFactory (Testnet Hub)",
+    "address": "0x165030ff2254D9E80BcdC87f611c85B62dAa1F78",
+    "contract": "src/poodfun/PoodfunGhostVaultFactory.sol:PoodfunGhostVaultFactory",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "d2ea769b-d350-4c33-88b5-d04881f09fc4",
+      "jobStartTime": "2026-12-16T15:17:53Z",
+      "jobFinishTime": "2026-12-16T15:18:16Z",
+      "compilationTime": "11329",
+      "externalVerifications": {
+        "etherscan": {
+          "verificationId": "xnqgh4f1gvabqmrpwt9jqkvwr7ctqsv6bf8jbglsbf8bwmcfqm",
+          "statusUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=checkverifystatus&guid=xnqgh4f1gvabqmrpwt9jqkvwr7ctqsv6bf8jbglsbf8bwmcfqm",
+          "explorerUrl": "https://testnet.bscscan.com//address/0x165030ff2254D9E80BcdC87f611c85B62dAa1F78",
+          "contractApiUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=getabi&address=0x165030ff2254D9E80BcdC87f611c85B62dAa1F78"
+        }
+      },
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0x165030ff2254D9E80BcdC87f611c85B62dAa1F78",
+        "verifiedAt": "2026-12-16T15:18:16Z",
+        "matchId": "62261860"
+      }
+    }
+  },
+  {
+    "name": "PoodfunGhostVault Beacon (Testnet Hub)",
+    "address": "0x746FB0422fBCFA5E45F25e200676BB72B00913dd",
+    "contract": "solady/src/utils/UpgradeableBeacon.sol:UpgradeableBeacon",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "d660197c-2fcb-4c25-ba68-f2b58f960396",
+      "jobStartTime": "2026-12-16T15:18:18Z",
+      "jobFinishTime": "2026-12-16T15:18:19Z",
+      "compilationTime": "308",
+      "externalVerifications": {
+        "etherscan": {
+          "verificationId": "6n5yzmsvqasmapqu1kf6megh8bcuzvvww3mh1d7ktgscaq5jb2",
+          "statusUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=checkverifystatus&guid=6n5yzmsvqasmapqu1kf6megh8bcuzvvww3mh1d7ktgscaq5jb2",
+          "explorerUrl": "https://testnet.bscscan.com//address/0x746FB0422fBCFA5E45F25e200676BB72B00913dd",
+          "contractApiUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=getabi&address=0x746FB0422fBCFA5E45F25e200676BB72B00913dd"
+        }
+      },
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0x746FB0422fBCFA5E45F25e200676BB72B00913dd",
+        "verifiedAt": "2026-12-16T15:18:19Z",
+        "matchId": "62261865"
+      }
+    }
+  },
+  {
+    "name": "PoodfunGhostVault Impl (Testnet Hub)",
+    "address": "0x29ce6B50bF0f1EA39dA3f890d16Ce203Ea9F3AF8",
+    "contract": "src/poodfun/PoodfunGhostVault.sol:PoodfunGhostVault",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "6921a235-8ca7-47c5-80d7-557024566dbf",
+      "jobStartTime": "2026-12-16T15:18:23Z",
+      "jobFinishTime": "2026-12-16T15:18:28Z",
+      "compilationTime": "5033",
+      "externalVerifications": {
+        "etherscan": {
+          "verificationId": "mtbi1s7pryaxvjfvh73iuneje7m57iviiy9tmc3uacd8bwk7ne",
+          "statusUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=checkverifystatus&guid=mtbi1s7pryaxvjfvh73iuneje7m57iviiy9tmc3uacd8bwk7ne",
+          "explorerUrl": "https://testnet.bscscan.com//address/0x29ce6B50bF0f1EA39dA3f890d16Ce203Ea9F3AF8",
+          "contractApiUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=getabi&address=0x29ce6B50bF0f1EA39dA3f890d16Ce203Ea9F3AF8"
+        }
+      },
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0x29ce6B50bF0f1EA39dA3f890d16Ce203Ea9F3AF8",
+        "verifiedAt": "2026-12-16T15:18:28Z",
+        "matchId": "62261876"
+      }
+    }
+  },
+  {
+    "name": "PoodfunTestnetQuoteToken (tUSDT)",
+    "address": "0xd778f7828211A1EE8FD54C1820a9b485e0B85982",
+    "contract": "src/testnet/PoodfunQuoteFaucet.sol:PoodfunTestnetQuoteToken",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "bbc5a6bc-10a6-4ab5-a0ee-eded3a1acd3c",
+      "jobStartTime": "2026-12-16T15:18:31Z",
+      "jobFinishTime": "2026-12-16T15:18:31Z",
+      "compilationTime": "603",
+      "externalVerifications": {
+        "etherscan": {
+          "verificationId": "8yhuyzpget53gitsfxama6488rav9amgiuay2erad5y9pymwgi",
+          "statusUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=checkverifystatus&guid=8yhuyzpget53gitsfxama6488rav9amgiuay2erad5y9pymwgi",
+          "explorerUrl": "https://testnet.bscscan.com//address/0xd778f7828211A1EE8FD54C1820a9b485e0B85982",
+          "contractApiUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=getabi&address=0xd778f7828211A1EE8FD54C1820a9b485e0B85982"
+        }
+      },
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0xd778f7828211A1EE8FD54C1820a9b485e0B85982",
+        "verifiedAt": "2026-12-16T15:18:31Z",
+        "matchId": "62261879"
+      }
+    }
+  },
+  {
+    "name": "PoodfunTestnetQuoteToken (tUSD1)",
+    "address": "0x6B0CB2369Fc2c26Bd95D973648a2576C3c67AA55",
+    "contract": "src/testnet/PoodfunQuoteFaucet.sol:PoodfunTestnetQuoteToken",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "024a0453-bbb4-4cf2-8023-e12037e16d1e",
+      "jobStartTime": "2026-12-16T15:18:35Z",
+      "jobFinishTime": "2026-12-16T15:18:36Z",
+      "compilationTime": "551",
+      "externalVerifications": {
+        "etherscan": {
+          "verificationId": "fnwa42u9mhqj8wxqjn8vr1x1avyujbvfpquzj9qzestjkjw4dq",
+          "statusUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=checkverifystatus&guid=fnwa42u9mhqj8wxqjn8vr1x1avyujbvfpquzj9qzestjkjw4dq",
+          "explorerUrl": "https://testnet.bscscan.com//address/0x6B0CB2369Fc2c26Bd95D973648a2576C3c67AA55",
+          "contractApiUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=getabi&address=0x6B0CB2369Fc2c26Bd95D973648a2576C3c67AA55"
+        }
+      },
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0x6B0CB2369Fc2c26Bd95D973648a2576C3c67AA55",
+        "verifiedAt": "2026-12-16T15:18:36Z",
+        "matchId": "62261883"
+      }
+    }
+  },
+  {
+    "name": "PoodfunTestnetQuoteToken (tTSLAon)",
+    "address": "0xc9f8c5382f74ae0162c0672C77F5D873ba5a4891",
+    "contract": "src/testnet/PoodfunQuoteFaucet.sol:PoodfunTestnetQuoteToken",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "1ab955e1-46f1-42ac-8c0f-b70fb55f957a",
+      "jobStartTime": "2026-12-16T15:18:40Z",
+      "jobFinishTime": "2026-12-16T15:18:41Z",
+      "compilationTime": "660",
+      "externalVerifications": {
+        "etherscan": {
+          "verificationId": "dynltehwrzwzqlbawhayfbqagy8mfqawhunyh4pghnjq5f38ya",
+          "statusUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=checkverifystatus&guid=dynltehwrzwzqlbawhayfbqagy8mfqawhunyh4pghnjq5f38ya",
+          "explorerUrl": "https://testnet.bscscan.com//address/0xc9f8c5382f74ae0162c0672C77F5D873ba5a4891",
+          "contractApiUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=getabi&address=0xc9f8c5382f74ae0162c0672C77F5D873ba5a4891"
+        }
+      },
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0xc9f8c5382f74ae0162c0672C77F5D873ba5a4891",
+        "verifiedAt": "2026-12-16T15:18:41Z",
+        "matchId": "62261893"
+      }
+    }
+  },
+  {
+    "name": "PoodfunTestnetQuoteToken (tNVDAon)",
+    "address": "0xAFC763A59C3269E16a70d1F519Da981cC27A5754",
+    "contract": "src/testnet/PoodfunQuoteFaucet.sol:PoodfunTestnetQuoteToken",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "85a689a6-3130-46cf-b05e-5a1dd3f02303",
+      "jobStartTime": "2026-12-16T15:18:45Z",
+      "jobFinishTime": "2026-12-16T15:18:46Z",
+      "compilationTime": "568",
+      "externalVerifications": {
+        "etherscan": {
+          "verificationId": "qeuek38nww6whazzhvpdtruthstzvcv1ew1v1eajqwauamx9r5",
+          "statusUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=checkverifystatus&guid=qeuek38nww6whazzhvpdtruthstzvcv1ew1v1eajqwauamx9r5",
+          "explorerUrl": "https://testnet.bscscan.com//address/0xAFC763A59C3269E16a70d1F519Da981cC27A5754",
+          "contractApiUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=getabi&address=0xAFC763A59C3269E16a70d1F519Da981cC27A5754"
+        }
+      },
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0xAFC763A59C3269E16a70d1F519Da981cC27A5754",
+        "verifiedAt": "2026-12-16T15:18:46Z",
+        "matchId": "62261896"
+      }
+    }
+  },
+  {
+    "name": "PoodfunTestnetQuoteToken (tAAPLon)",
+    "address": "0x80Ebd33a60d2617FA2e9AF4D99476A1f38fdc84b",
+    "contract": "src/testnet/PoodfunQuoteFaucet.sol:PoodfunTestnetQuoteToken",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "515e10bb-2f04-4020-a28c-3914d3690c30",
+      "jobStartTime": "2026-12-16T15:18:49Z",
+      "jobFinishTime": "2026-12-16T15:18:50Z",
+      "compilationTime": "620",
+      "externalVerifications": {
+        "etherscan": {
+          "verificationId": "y7jkhqkbxsbzisz6fma4z3l5nqq1iukiirenhuccbrhhigbikw",
+          "statusUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=checkverifystatus&guid=y7jkhqkbxsbzisz6fma4z3l5nqq1iukiirenhuccbrhhigbikw",
+          "explorerUrl": "https://testnet.bscscan.com//address/0x80Ebd33a60d2617FA2e9AF4D99476A1f38fdc84b",
+          "contractApiUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=getabi&address=0x80Ebd33a60d2617FA2e9AF4D99476A1f38fdc84b"
+        }
+      },
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0x80Ebd33a60d2617FA2e9AF4D99476A1f38fdc84b",
+        "verifiedAt": "2026-12-16T15:18:50Z",
+        "matchId": "62261898"
+      }
+    }
+  },
+  {
+    "name": "Seeded Token (POODG)",
+    "address": "0x6663786b1Ca4a437C9eD1a5BF26d448f8438F014",
+    "contract": "src/testnet/PoodfunTestnetPortal.sol:PoodfunLaunchedToken",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "0fa221ff-0ec6-4f16-93d7-86fadc636fed",
+      "jobStartTime": "2026-12-16T15:18:54Z",
+      "jobFinishTime": "2026-12-16T15:18:54Z",
+      "compilationTime": "519",
+      "externalVerifications": {
+        "etherscan": {
+          "verificationId": "xjam6vmfxtzjh3yirsdknmbytzmum7d8fpncjvkjtdwj3s9fkr",
+          "statusUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=checkverifystatus&guid=xjam6vmfxtzjh3yirsdknmbytzmum7d8fpncjvkjtdwj3s9fkr",
+          "explorerUrl": "https://testnet.bscscan.com//address/0x6663786b1Ca4a437C9eD1a5BF26d448f8438F014",
+          "contractApiUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=getabi&address=0x6663786b1Ca4a437C9eD1a5BF26d448f8438F014"
+        }
+      },
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0x6663786b1Ca4a437C9eD1a5BF26d448f8438F014",
+        "verifiedAt": "2026-12-16T15:18:55Z",
+        "matchId": "62261907"
+      }
+    }
+  },
+  {
+    "name": "Seeded V2 AMM Pool (POODG)",
+    "address": "0x83afF0B754A65ff373563BFc01441C52f1DcEBf2",
+    "contract": "src/testnet/PoodfunTestnetPortal.sol:PoodfunV2AmmPool",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "4210a4b3-a011-4a6b-855a-ebc9cc252c70",
+      "jobStartTime": "2026-12-16T15:18:58Z",
+      "jobFinishTime": "2026-12-16T15:18:59Z",
+      "compilationTime": "647",
+      "externalVerifications": {
+        "etherscan": {
+          "verificationId": "rjwbgb9ctxasirgr4ufvzvywibqgvsrhjvgte58ct82naaj6ec",
+          "statusUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=checkverifystatus&guid=rjwbgb9ctxasirgr4ufvzvywibqgvsrhjvgte58ct82naaj6ec",
+          "explorerUrl": "https://testnet.bscscan.com//address/0x83afF0B754A65ff373563BFc01441C52f1DcEBf2",
+          "contractApiUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=getabi&address=0x83afF0B754A65ff373563BFc01441C52f1DcEBf2"
+        }
+      },
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0x83afF0B754A65ff373563BFc01441C52f1DcEBf2",
+        "verifiedAt": "2026-12-16T15:18:59Z",
+        "matchId": "62261912"
+      }
+    }
+  },
+  {
+    "name": "Seeded Token (AETHR)",
+    "address": "0xFE0c301AACC73f6331daD5a7A3C0250E75615a40",
+    "contract": "src/testnet/PoodfunTestnetPortal.sol:PoodfunLaunchedToken",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "e6f9fef7-fa4e-4c52-b1ed-52d0fb4d78b6",
+      "jobStartTime": "2026-12-16T15:19:03Z",
+      "jobFinishTime": "2026-12-16T15:19:04Z",
+      "compilationTime": "561",
+      "externalVerifications": {
+        "etherscan": {
+          "verificationId": "pgzpswl1hvlsgt7t8pammykutstkkisjdi4khu4b7emcrbsahh",
+          "statusUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=checkverifystatus&guid=pgzpswl1hvlsgt7t8pammykutstkkisjdi4khu4b7emcrbsahh",
+          "explorerUrl": "https://testnet.bscscan.com//address/0xFE0c301AACC73f6331daD5a7A3C0250E75615a40",
+          "contractApiUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=getabi&address=0xFE0c301AACC73f6331daD5a7A3C0250E75615a40"
+        }
+      },
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0xFE0c301AACC73f6331daD5a7A3C0250E75615a40",
+        "verifiedAt": "2026-12-16T15:19:04Z",
+        "matchId": "62261923"
+      }
+    }
+  },
+  {
+    "name": "Seeded V2 AMM Pool (AETHR)",
+    "address": "0xd76CC4fC528e7Dc6012c0181c892A29CcCCd9071",
+    "contract": "src/testnet/PoodfunTestnetPortal.sol:PoodfunV2AmmPool",
+    "httpStatus": 202,
+    "ok": true,
+    "match": "exact_match",
+    "outcome": {
+      "isJobCompleted": true,
+      "verificationId": "d0d6ab52-b6fd-4785-bbd5-59cc188947be",
+      "jobStartTime": "2026-12-16T15:19:07Z",
+      "jobFinishTime": "2026-12-16T15:19:08Z",
+      "compilationTime": "685",
+      "externalVerifications": {
+        "etherscan": {
+          "verificationId": "svvrqqkvnrc2faetenpmbekyf9bi3szi44gwpmufrbyda6ydyy",
+          "statusUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=checkverifystatus&guid=svvrqqkvnrc2faetenpmbekyf9bi3szi44gwpmufrbyda6ydyy",
+          "explorerUrl": "https://testnet.bscscan.com//address/0xd76CC4fC528e7Dc6012c0181c892A29CcCCd9071",
+          "contractApiUrl": "https://api.etherscan.io/v2/api?chainid=97&module=contract&action=getabi&address=0xd76CC4fC528e7Dc6012c0181c892A29CcCCd9071"
+        }
+      },
+      "contract": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "chainId": "97",
+        "address": "0xd76CC4fC528e7Dc6012c0181c892A29CcCCd9071",
+        "verifiedAt": "2026-12-16T15:19:08Z",
+        "matchId": "62261930"
+      }
+    }
+  }
+]

@@ -43,6 +43,8 @@ interface BarPoint {
 
 export function OhlcChart({
   swaps,
+  persistedCandles,
+  d1Persisted,
   openPriceQuote,
   quotePriceUsd,
   quoteSymbol,
@@ -50,6 +52,8 @@ export function OhlcChart({
   launchedAt,
 }: {
   swaps: SwapLogItem[];
+  persistedCandles?: Record<TimeframeKey, BarPoint[]> | null;
+  d1Persisted?: boolean;
   openPriceQuote: number;
   quotePriceUsd: number;
   quoteSymbol: string;
@@ -69,6 +73,11 @@ export function OhlcChart({
   const [hoverBar, setHoverBar] = useState<BarPoint | null>(null);
 
   const bars = useMemo<BarPoint[]>(() => {
+    const preAggregated = persistedCandles?.[tf];
+    if (preAggregated && preAggregated.length > 0) {
+      return [...preAggregated].sort((a, b) => a.time - b.time);
+    }
+
     const scale = Number.isFinite(quotePriceUsd) && quotePriceUsd > 0 ? quotePriceUsd : 1;
     const rawOpen = openPriceQuote * scale;
     const baseOpen = Number.isFinite(rawOpen) && rawOpen > 0 ? rawOpen : 1e-9;
@@ -138,7 +147,7 @@ export function OhlcChart({
     }
 
     return Array.from(barMap.values()).sort((a, b) => a.time - b.time);
-  }, [swaps, openPriceQuote, quotePriceUsd, launchedAt, tf]);
+  }, [persistedCandles, swaps, openPriceQuote, quotePriceUsd, launchedAt, tf]);
 
   const barLookupRef = useRef<Map<number, BarPoint>>(new Map());
   useEffect(() => {
@@ -406,7 +415,12 @@ export function OhlcChart({
           <span className="text-[#8391ae]">
             Vol <span className="text-[#bcc6dc]">${fmtCompact(activeBar.vol, 2)}</span>
           </span>
-          <span className="ml-auto inline-flex items-center gap-1 text-[10px] text-[#52e3be]">
+          <span className="ml-auto inline-flex items-center gap-1.5 text-[10px] text-[#52e3be]">
+            {d1Persisted && (
+              <span className="rounded-full bg-[#5cc8f5]/15 border border-[#5cc8f5]/35 px-2 py-0.5 text-[9.5px] font-semibold text-[#7dd3fc]">
+                D1 Persisted
+              </span>
+            )}
             <span className="h-1.5 w-1.5 rounded-full bg-[#52e3be] animate-pulse" />
             {swaps.length} Live On-Chain Swaps
           </span>

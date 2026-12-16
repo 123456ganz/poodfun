@@ -26,6 +26,7 @@ import {
   DEPLOYED,
   SOURCIFY_BASE,
   fetchGlobalZkAnonymitySet,
+  fetchPersistedPoolHistory,
   fetchPoolSwaps,
   fetchTokenHolders,
   fmtCompact,
@@ -38,8 +39,11 @@ import {
   publicClient,
   safeWriteContract,
   shortAddr,
+  triggerHistorySync,
   waitForConfirmedReceipt,
+  type CandleTimeframeKey,
   type LaunchSnapshot,
+  type StoredCandlePoint,
   type SwapLogItem,
   type TokenHolderItem,
 } from '@/lib/chain';
@@ -112,6 +116,8 @@ export function TerminalView({
   const [swapping, setSwapping] = useState(false);
   const [claimingRole, setClaimingRole] = useState<'direct' | 'platform' | null>(null);
   const [swaps, setSwaps] = useState<SwapLogItem[]>([]);
+  const [persistedCandles, setPersistedCandles] = useState<Record<CandleTimeframeKey, StoredCandlePoint[]> | null>(null);
+  const [d1Persisted, setD1Persisted] = useState(false);
   const [holders, setHolders] = useState<TokenHolderItem[]>([]);
   const [loadingHolders, setLoadingHolders] = useState(false);
   const [userTokenBal, setUserTokenBal] = useState<bigint>(0n);
@@ -152,26 +158,45 @@ export function TerminalView({
   useEffect(() => {
     if (!active || !active.launched || !isDeployedAddress(active.pool)) {
       setSwaps([]);
+      setPersistedCandles(null);
+      setD1Persisted(false);
       setHolders([]);
       return;
     }
     let cancelled = false;
     setLoadingHolders(true);
-    fetchPoolSwaps(active.pool).then((list) => {
-      if (!cancelled) setSwaps(list);
-    });
-    fetchTokenHolders({
-      token: active.token,
-      pool: active.pool,
-      vault: active.vault,
-      creator: active.creator,
-    })
-      .then((list) => {
-        if (!cancelled) setHolders(list);
+
+    fetchPersistedPoolHistory(active.pool)
+      .then(async (d1) => {
+        if (cancelled) return;
+        if (d1 && d1.persisted) {
+          setD1Persisted(true);
+          setSwaps(d1.swaps);
+          setPersistedCandles(d1.candles);
+          if (d1.holders.length > 0) {
+            setHolders(d1.holders);
+            setLoadingHolders(false);
+            return;
+          }
+        } else {
+          setD1Persisted(false);
+          setPersistedCandles(null);
+          const rpcSwaps = await fetchPoolSwaps(active.pool);
+          if (!cancelled) setSwaps(rpcSwaps);
+        }
+
+        const rpcHolders = await fetchTokenHolders({
+          token: active.token,
+          pool: active.pool,
+          vault: active.vault,
+          creator: active.creator,
+        });
+        if (!cancelled) setHolders(rpcHolders);
       })
       .finally(() => {
         if (!cancelled) setLoadingHolders(false);
       });
+
     return () => {
       cancelled = true;
     };
@@ -686,9 +711,18 @@ export function TerminalView({
         });
       }
 
+      await triggerHistorySync({ pool: active.pool, force: true });
       await onRefreshAll();
-      const freshSwaps = await fetchPoolSwaps(active.pool);
-      setSwaps(freshSwaps);
+      const d1Fresh = await fetchPersistedPoolHistory(active.pool, true);
+      if (d1Fresh && d1Fresh.persisted) {
+        setD1Persisted(true);
+        setSwaps(d1Fresh.swaps);
+        setPersistedCandles(d1Fresh.candles);
+        if (d1Fresh.holders.length > 0) setHolders(d1Fresh.holders);
+      } else {
+        const freshSwaps = await fetchPoolSwaps(active.pool);
+        setSwaps(freshSwaps);
+      }
     } catch (err) {
       onNotify(toUserNotice(err, `V2 ${swapSide.toLowerCase()} failed`));
     } finally {
@@ -1023,6 +1057,8 @@ export function TerminalView({
             <>
               <OhlcChart
                 swaps={swaps}
+                persistedCandles={persistedCandles}
+                d1Persisted={d1Persisted}
                 openPriceQuote={openPriceQuote}
                 quotePriceUsd={active.quoteInfo.priceUsd}
                 quoteSymbol={active.quoteInfo.symbol}

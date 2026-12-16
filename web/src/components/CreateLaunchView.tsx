@@ -22,6 +22,7 @@ import {
   isDeployedAddress,
   publicClient,
   safeWriteContract,
+  triggerHistorySync,
   waitForConfirmedReceipt,
   type QuoteTokenInfo,
 } from '@/lib/chain';
@@ -412,6 +413,7 @@ export function CreateLaunchView({
       setTwitter('');
       setTelegram('');
       setWebsite('');
+      triggerHistorySync({ scope: 'all', force: true }).catch(() => {});
       await onCreated(newLauncher);
     } catch (err) {
       onNotify(toUserNotice(err, 'Launch deployment failed'));

@@ -1,12 +1,15 @@
-import { bindings, defineConfig, defineWorker } from 'cf/config';
+import { bindings, defineConfig, defineWorker, triggers } from 'cf/config';
 
 export default defineConfig({
   worker: defineWorker({
     name: 'poodfun',
     domains: ['poodfun.tiny-farm.xyz'],
-    entrypoint: 'vinext/server/fetch-handler',
+    entrypoint: './worker/index.ts',
     compatibilityDate: '2026-12-10',
     compatibilityFlags: ['nodejs_compat'],
+    triggers: [
+      triggers.scheduled({ schedule: '*/5 * * * *' }),
+    ],
     observability: {
       enabled: true,
       traces: {
@@ -29,6 +32,10 @@ export default defineConfig({
     },
     env: {
       ASSETS: bindings.assets(),
+      DB: bindings.d1({
+        id: '14fc4639-cf64-48e4-8e9b-751b4d8032a9',
+        name: 'poodfun-history-db',
+      }),
     },
   }),
 });

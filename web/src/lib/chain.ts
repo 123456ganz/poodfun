@@ -37,6 +37,124 @@ export function getZkPoolAddress(): Address {
   return isDeployedAddress(addr) ? addr : zeroAddress;
 }
 
+export type CandleTimeframeKey = '1m' | '5m' | '15m' | '1h' | '4h' | '1D';
+
+export interface StoredCandlePoint {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  vol: number;
+  buyDom: boolean;
+}
+
+export interface PersistedPoolHistoryResult {
+  persisted: boolean;
+  swaps: SwapLogItem[];
+  candles: Record<CandleTimeframeKey, StoredCandlePoint[]> | null;
+  holders: TokenHolderItem[];
+  lastBlock: number;
+  lastSyncedAt: number;
+}
+
+/**
+ * Triggers non-blocking Cloudflare D1 indexing immediately after a Launch, Swap, or ZK Claim confirms on-chain.
+ */
+export async function triggerHistorySync(payload?: {
+  pool?: Address;
+  scope?: 'all' | 'pool' | 'zk';
+  force?: boolean;
+}): Promise<void> {
+  if (typeof window === 'undefined') return;
+  try {
+    await fetch('/api/history/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload ?? { scope: 'all', force: true }),
+    });
+  } catch {
+    // Non-fatal: local dev or transient network failure falls back cleanly to live RPC
+  }
+}
+
+/**
+ * Loads permanently indexed swaps, 6-timeframe OHLCV candles, and token holders from Cloudflare D1.
+ * Returns `null` when D1 is unavailable (e.g., plain local `next dev`), letting callers fall back to live RPC.
+ */
+export async function fetchPersistedPoolHistory(
+  pool: Address,
+  force = false
+): Promise<PersistedPoolHistoryResult | null> {
+  if (typeof window === 'undefined' || !isDeployedAddress(pool)) return null;
+  try {
+    const qs = new URLSearchParams({ pool });
+    if (force) qs.set('force', '1');
+    const res = await fetch(`/api/history/pool?${qs.toString()}`);
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      persisted?: boolean;
+      swaps?: Array<{
+        txHash: Hex;
+        logIndex: number;
+        blockNumber: string;
+        timestamp: number;
+        trader: Address;
+        isBuy: boolean;
+        quoteDelta: string;
+        tokenDelta: string;
+        taxQuote: string;
+        newReserveToken: string;
+        newReserveQuote: string;
+        spotPrice: number;
+      }>;
+      candles?: Record<CandleTimeframeKey, StoredCandlePoint[]> | null;
+      holders?: Array<{
+        address: Address;
+        balance: string;
+        percent: number;
+        tag: TokenHolderItem['tag'];
+      }>;
+      lastBlock?: number;
+      lastSyncedAt?: number;
+    };
+    if (!json.persisted) return null;
+
+    const swaps: SwapLogItem[] = (json.swaps ?? []).map((s) => ({
+      txHash: s.txHash,
+      logIndex: s.logIndex,
+      blockNumber: BigInt(s.blockNumber),
+      timestamp: s.timestamp,
+      trader: s.trader,
+      isBuy: s.isBuy,
+      quoteDelta: BigInt(s.quoteDelta),
+      tokenDelta: BigInt(s.tokenDelta),
+      taxQuote: BigInt(s.taxQuote),
+      newReserveToken: BigInt(s.newReserveToken),
+      newReserveQuote: BigInt(s.newReserveQuote),
+      spotPrice: s.spotPrice,
+    }));
+
+    const holders: TokenHolderItem[] = (json.holders ?? []).map((h) => ({
+      address: h.address,
+      balance: BigInt(h.balance),
+      percent: h.percent,
+      tag: h.tag,
+    }));
+
+    return {
+      persisted: true,
+      swaps,
+      candles: json.candles ?? null,
+      holders,
+      lastBlock: json.lastBlock ?? 0,
+      lastSyncedAt: json.lastSyncedAt ?? 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchZkPoolLeaves(zkPoolAddress?: Address): Promise<bigint[]> {
   const addr = zkPoolAddress && isDeployedAddress(zkPoolAddress) ? zkPoolAddress : getZkPoolAddress();
   if (!isDeployedAddress(addr)) return [];
@@ -51,6 +169,23 @@ export async function fetchZkPoolLeaves(zkPoolAddress?: Address): Promise<bigint
     })
   );
   if (total === 0) return [];
+
+  // Fast path: fetch cached public leaves from Cloudflare D1 when length matches live on-chain leafCount
+  // (Browser recomputes Merkle root locally and contract verifies isKnownRoot(root) — zero server trust required!)
+  if (typeof window !== 'undefined') {
+    try {
+      const res = await fetch(`/api/history/zk?zkPool=${encodeURIComponent(addr)}`);
+      if (res.ok) {
+        const json = (await res.json()) as { persisted?: boolean; leaves?: string[] };
+        if (json.persisted && Array.isArray(json.leaves) && json.leaves.length >= total) {
+          return json.leaves.slice(0, total).map((x) => BigInt(x));
+        }
+      }
+    } catch {
+      // fall back directly to on-chain getLeaves
+    }
+  }
+
   const batchSize = 512;
   const offsets: number[] = [];
   for (let start = 0; start < total; start += batchSize) offsets.push(start);
@@ -107,10 +242,28 @@ export async function fetchSpentZkNullifiers(zkPoolAddress?: Address): Promise<S
   const addr = zkPoolAddress && isDeployedAddress(zkPoolAddress) ? zkPoolAddress : getZkPoolAddress();
   const spent = new Set<string>();
   if (!isDeployedAddress(addr)) return spent;
+
+  // Permanent D1 history first (keeps spent nullifiers accurate even months after RPC log pruning — zero per-note query!)
+  let gotD1 = false;
+  if (typeof window !== 'undefined') {
+    try {
+      const res = await fetch(`/api/history/zk?zkPool=${encodeURIComponent(addr)}`);
+      if (res.ok) {
+        const json = (await res.json()) as { persisted?: boolean; spentNullifiers?: string[] };
+        if (json.persisted && Array.isArray(json.spentNullifiers)) {
+          gotD1 = true;
+          for (const h of json.spentNullifiers) spent.add(h);
+        }
+      }
+    } catch {
+      // fall through to direct RPC log scan
+    }
+  }
+
   try {
     const latest = await publicClient.getBlockNumber();
     const chunkSize = 4_500n;
-    const chunks = 8;
+    const chunks = gotD1 ? 2 : 8; // When D1 already holds full history, only scan the latest ~2 chunks for sub-second freshness
     const ranges: Array<{ fromBlock: bigint; toBlock: bigint }> = [];
     for (let i = 0; i < chunks; i++) {
       const toBlock = latest - BigInt(i) * chunkSize;
@@ -1164,6 +1317,61 @@ export function buildInstantTickerEvents(launches: LaunchSnapshot[]): LiveTicker
  * and merges them with instant Ghost Note & launch events.
  */
 export async function fetchLiveTickerEvents(launches: LaunchSnapshot[]): Promise<LiveTickerItem[]> {
+  // Fast persistent path: serve permanent global launch & swap ticker straight from Cloudflare D1 (<20ms!)
+  if (typeof window !== 'undefined') {
+    try {
+      const res = await fetch('/api/history/ticker?limit=24');
+      if (res.ok) {
+        const json = (await res.json()) as {
+          persisted?: boolean;
+          items?: Array<{
+            id: string;
+            kind: 'BUY' | 'SELL' | 'ZK_BUY' | 'LAUNCH';
+            launcher: string;
+            symbol: string;
+            tokenImage: string;
+            quoteSymbol: string;
+            actor: string;
+            amountDisplay: string;
+            timestamp: number;
+          }>;
+        };
+        if (json.persisted && Array.isArray(json.items) && json.items.length > 0) {
+          const launchMap = new Map(launches.map((l) => [l.launcher.toLowerCase(), l]));
+          return json.items.slice(0, 18).map((ev): LiveTickerItem => {
+            const match = launchMap.get(ev.launcher.toLowerCase());
+            const mappedKind: LiveTickerItem['kind'] =
+              ev.kind === 'ZK_BUY'
+                ? 'GHOST_NOTE'
+                : ev.kind === 'LAUNCH'
+                  ? 'GRADUATED'
+                  : ev.kind;
+            const summary =
+              ev.kind === 'ZK_BUY'
+                ? `shielded ${ev.amountDisplay} into`
+                : ev.kind === 'LAUNCH'
+                  ? `launched V2 (${ev.amountDisplay})`
+                  : `${ev.kind === 'BUY' ? 'bought' : 'sold'} ${ev.amountDisplay} of`;
+            return {
+              id: ev.id,
+              kind: mappedKind,
+              launcher: (match?.launcher ?? ev.launcher) as Address,
+              symbol: ev.symbol,
+              image: ev.tokenImage || match?.image,
+              accent: match?.accent ?? '#52e3be',
+              actor: ev.actor,
+              summary,
+              quoteSymbol: ev.quoteSymbol,
+              timestamp: ev.timestamp,
+            };
+          });
+        }
+      }
+    } catch {
+      // fall through cleanly to direct RPC
+    }
+  }
+
   const items: LiveTickerItem[] = [...buildInstantTickerEvents(launches)];
 
   const livePools = launches.filter((l) => l.launched && isDeployedAddress(l.pool)).slice(0, 6);

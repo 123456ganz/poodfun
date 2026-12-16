@@ -30,6 +30,7 @@ import {
   publicClient,
   safeWriteContract,
   shortAddr,
+  triggerHistorySync,
   waitForConfirmedReceipt,
   type LaunchSnapshot,
 } from '@/lib/chain';
@@ -561,6 +562,7 @@ export function RewardsView({
 
       const { merged, persisted } = markZkNoteSpentAndAddChange(claimNote.id, changeNote);
       setZkNotes(merged);
+      triggerHistorySync({ scope: 'zk', force: true }).catch(() => {});
       if (!persisted && changeNote) {
         downloadZkNotesBackup(merged, `poodfun-zk-BACKUP-${claimNote.tokenSymbol.toLowerCase()}.json`);
       }

@@ -1,0 +1,157 @@
+{
+  "network": "bscTestnet",
+  "chainId": 97,
+  "version": "v1.1.0",
+  "deployedAt": "2026-12-16T15:13:28.519Z",
+  "deployer": "0xD9968B817e87a3105Fe4f3BfeA5E31d725Dd89ef",
+  "officialFlap": {
+    "portal": "0x000042108465206185A077Edc3F3fd2b49060000",
+    "guardian": "0x00004d58290854c5E9880F4b5B1993c6Ad8b0000",
+    "tokenDockRouter": "0x000048E888aBf09f690a952E1b386b2D031a0000",
+    "verifiedTokenDock": "0x00004B06D90Df7a39491264744BF187D90Df0000",
+    "openTokenDock": "0x0000E34C74b9eC7b52F35528249Aa9C4AdE00000",
+    "taxTokenImpl": "0x7777c57ff7dc441c1715b2e36fa581c48B782222",
+    "v2Router": "0xc9D63ddCB9549578057EAB6A83a543DdFEE2b8c3"
+  },
+  "canonicalFlapFactories": {
+    "PoodfunGhostLauncherFactory": "0x37638a3399EB4F635f2C4385598B40Ff49210329",
+    "PoodfunGhostLauncherBeacon": "0x85665d78120eCfe3D7883EF258F047a9f6613Be2",
+    "PoodfunGhostLauncherImpl": "0x2C7D45250E4D7B6bD9212CAAD91E438AC074C583",
+    "PoodfunGhostVaultFactory": "0x13ef278887858403e004545d25d773B243179532",
+    "PoodfunGhostVaultBeacon": "0x86AE36B48f417e9889fb7C46ddE739C4eebA755F",
+    "PoodfunGhostVaultImpl": "0xDD6352552E7F2E032b7d54DB4FE07d1459e05850"
+  },
+  "interactiveTestnet": {
+    "PoodfunTestnetTokenDock": "0x89cA962F812f901134cf5786ee595ABD8ad3EfeE",
+    "PoodfunTestnetPortal": "0xE5f87044d6c8aAAF1Ef62C00F8d779a22b70Dc80",
+    "PoodfunGhostLauncherFactory": "0x67C9678b6610db20F4a2B03756f48cfE70987F63",
+    "PoodfunGhostLauncherBeacon": "0x1A373693b84571bC211EaACe2F27dCFAB5B0B606",
+    "PoodfunGhostLauncherImpl": "0x4f6500Fb8f6AAF44BA099822c0a5Be1A7d0a8762",
+    "PoodfunGhostVaultFactory": "0x165030ff2254D9E80BcdC87f611c85B62dAa1F78",
+    "PoodfunGhostVaultBeacon": "0x746FB0422fBCFA5E45F25e200676BB72B00913dd",
+    "PoodfunGhostVaultImpl": "0x29ce6B50bF0f1EA39dA3f890d16Ce203Ea9F3AF8",
+    "saltLockFeeWei": "100000000000000"
+  },
+  "quoteTokens": {
+    "tBNB": {
+      "address": "0x0000000000000000000000000000000000000000",
+      "name": "Testnet BNB",
+      "symbol": "tBNB",
+      "decimals": 18,
+      "priceUsd": 600,
+      "category": "NATIVE",
+      "mainnetMirror": "0x0000000000000000000000000000000000000000"
+    },
+    "tUSDT": {
+      "address": "0xd778f7828211A1EE8FD54C1820a9b485e0B85982",
+      "name": "Testnet Tether USD",
+      "symbol": "tUSDT",
+      "decimals": 18,
+      "drip": "5000",
+      "priceUsd": 1,
+      "category": "STABLECOIN",
+      "mainnetMirror": "0x55d398326f99059fF775485246999027B3197955"
+    },
+    "tUSD1": {
+      "address": "0x6B0CB2369Fc2c26Bd95D973648a2576C3c67AA55",
+      "name": "Testnet World Liberty USD1",
+      "symbol": "tUSD1",
+      "decimals": 18,
+      "drip": "5000",
+      "priceUsd": 1,
+      "category": "STABLECOIN",
+      "mainnetMirror": "0x8d0D000Ee44948FC98c9B98A4FA4921476f08B0d"
+    },
+    "tTSLAon": {
+      "address": "0xc9f8c5382f74ae0162c0672C77F5D873ba5a4891",
+      "name": "Testnet Ondo Tesla Token",
+      "symbol": "tTSLAon",
+      "decimals": 18,
+      "drip": "100",
+      "priceUsd": 260,
+      "category": "STOCK_RWA",
+      "mainnetMirror": "0x2494b603319d4d9f9715c9f4496d9e0364b59d93"
+    },
+    "tNVDAon": {
+      "address": "0xAFC763A59C3269E16a70d1F519Da981cC27A5754",
+      "name": "Testnet Ondo NVIDIA Token",
+      "symbol": "tNVDAon",
+      "decimals": 18,
+      "drip": "200",
+      "priceUsd": 135,
+      "category": "STOCK_RWA",
+      "mainnetMirror": "0xa9ee28c80f960b889dfbd1902055218cba016f75"
+    },
+    "tAAPLon": {
+      "address": "0x80Ebd33a60d2617FA2e9AF4D99476A1f38fdc84b",
+      "name": "Testnet Ondo Apple Token",
+      "symbol": "tAAPLon",
+      "decimals": 18,
+      "drip": "100",
+      "priceUsd": 230,
+      "category": "STOCK_RWA",
+      "mainnetMirror": "0x390a684ef9cade28a7ad0dfa61ab1eb3842618c4"
+    }
+  },
+  "seededLaunches": [
+    {
+      "name": "Poodfun Genesis",
+      "symbol": "POODG",
+      "quote": "tBNB",
+      "launcher": "0xEf4a7f2178d52281fAfe9286Efad0379948f0c99",
+      "token": "0x6663786b1Ca4a437C9eD1a5BF26d448f8438F014",
+      "pool": "0x83afF0B754A65ff373563BFc01441C52f1DcEBf2",
+      "vault": "0x591Eb75759ef4E0cc5932aFDfC5F3eA90b9EFccc",
+      "status": "LIVE_V2"
+    },
+    {
+      "name": "Aether Robotics",
+      "symbol": "AETHR",
+      "quote": "tTSLAon",
+      "launcher": "0xA797dFf28924be230C7077BE64bf2b44Ab07eB1E",
+      "token": "0xFE0c301AACC73f6331daD5a7A3C0250E75615a40",
+      "pool": "0xd76CC4fC528e7Dc6012c0181c892A29CcCCd9071",
+      "vault": "0x4967Ff1BeBcdaDBfF5c2a6c7F7873f195FF6734c",
+      "status": "LIVE_V2"
+    },
+    {
+      "name": "Helios Compute",
+      "symbol": "HLC",
+      "quote": "tNVDAon",
+      "launcher": "0xc305049088B5821FAA8689C07d71B21b5a54138e",
+      "status": "FUNDRAISING"
+    },
+    {
+      "name": "Kestrel AI",
+      "symbol": "KSTL",
+      "quote": "tUSD1",
+      "launcher": "0xE9f613F46F1459ec70506b3DB979d2b345A3Ffb8",
+      "status": "FUNDRAISING"
+    }
+  ],
+  "creationTxHashes": {
+    "0x37638a3399EB4F635f2C4385598B40Ff49210329": "0x0858419de83f0b219a7a8e8a31d716c0d9e6bb49f3f13bd64240b0593825ac37",
+    "0x13ef278887858403e004545d25d773B243179532": "0xec5192414a9532503ee910d85c827014081e20f7a1e99dd0a48f212107d2893b",
+    "0x85665d78120eCfe3D7883EF258F047a9f6613Be2": "0x0858419de83f0b219a7a8e8a31d716c0d9e6bb49f3f13bd64240b0593825ac37",
+    "0x2C7D45250E4D7B6bD9212CAAD91E438AC074C583": "0x0858419de83f0b219a7a8e8a31d716c0d9e6bb49f3f13bd64240b0593825ac37",
+    "0x86AE36B48f417e9889fb7C46ddE739C4eebA755F": "0xec5192414a9532503ee910d85c827014081e20f7a1e99dd0a48f212107d2893b",
+    "0xDD6352552E7F2E032b7d54DB4FE07d1459e05850": "0xec5192414a9532503ee910d85c827014081e20f7a1e99dd0a48f212107d2893b",
+    "0x89cA962F812f901134cf5786ee595ABD8ad3EfeE": "0xa5b328c20bac51af9da35ee97240f70cc0f8ac334a2a5f1e37ebeba7c9804e31",
+    "0xE5f87044d6c8aAAF1Ef62C00F8d779a22b70Dc80": "0x65bb0e309b813521f5eb4f38bf69f21dfff4326ba63413263090863135256c8a",
+    "0x67C9678b6610db20F4a2B03756f48cfE70987F63": "0xd5e383857f2661a063f74ec8dc7ae9806a3f8d979dea77c193ee5828af182907",
+    "0x165030ff2254D9E80BcdC87f611c85B62dAa1F78": "0xa824b462e485243f77afc568a3ef67cbe5f6c6ffc715e905cb590d3e9d947600",
+    "0x1A373693b84571bC211EaACe2F27dCFAB5B0B606": "0xd5e383857f2661a063f74ec8dc7ae9806a3f8d979dea77c193ee5828af182907",
+    "0x4f6500Fb8f6AAF44BA099822c0a5Be1A7d0a8762": "0xd5e383857f2661a063f74ec8dc7ae9806a3f8d979dea77c193ee5828af182907",
+    "0x746FB0422fBCFA5E45F25e200676BB72B00913dd": "0xa824b462e485243f77afc568a3ef67cbe5f6c6ffc715e905cb590d3e9d947600",
+    "0x29ce6B50bF0f1EA39dA3f890d16Ce203Ea9F3AF8": "0xa824b462e485243f77afc568a3ef67cbe5f6c6ffc715e905cb590d3e9d947600",
+    "0xd778f7828211A1EE8FD54C1820a9b485e0B85982": "0x9fd45472a0e2b00dc7484c191350c9129980f51f488adf8f62807213dd494aa9",
+    "0x6B0CB2369Fc2c26Bd95D973648a2576C3c67AA55": "0x4bed9e0e9694ea809eef515fdcf09ed3b5a5b0b7389bab03cc3adde384443909",
+    "0xc9f8c5382f74ae0162c0672C77F5D873ba5a4891": "0x4a2f143f65a728312b7c1be34e562773191a298b12495c657c67457016892b3f",
+    "0xAFC763A59C3269E16a70d1F519Da981cC27A5754": "0xd55f9cfc96bf840dfc2a9e03ebe40116e1d0ad3e5dad4890f33accb7435383df",
+    "0x80Ebd33a60d2617FA2e9AF4D99476A1f38fdc84b": "0x1ac47a37d8ea271c4ec92d42a3c095556cc17474915f9f415779a4166c8397aa",
+    "0x6663786b1Ca4a437C9eD1a5BF26d448f8438F014": "0xacc54025cb1642db833bcb031d004b9f8521f1adeab582ee8603a6e5150687e3",
+    "0x83afF0B754A65ff373563BFc01441C52f1DcEBf2": "0xacc54025cb1642db833bcb031d004b9f8521f1adeab582ee8603a6e5150687e3",
+    "0xFE0c301AACC73f6331daD5a7A3C0250E75615a40": "0xfcd04c23bff777fc321b3edef5c7e60ef611ae89374db88455d50368c2d49666",
+    "0xd76CC4fC528e7Dc6012c0181c892A29CcCCd9071": "0xfcd04c23bff777fc321b3edef5c7e60ef611ae89374db88455d50368c2d49666"
+  }
+}

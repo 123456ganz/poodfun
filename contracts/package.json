@@ -1,0 +1,22 @@
+{
+  "name": "poodfun-contracts",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Poodfun (poodfun.xyz) — Shielded Virtual Curve, Fixed-Denomination Ghost Notes & Liquidity-Guarded Dynamic Vesting on Flap Pool Launch",
+  "license": "MIT",
+  "scripts": {
+    "compile": "hardhat compile",
+    "test": "hardhat test",
+    "deploy:bsc-testnet": "hardhat run scripts/deploy-bsc-testnet.js --network bscTestnet",
+    "verify:sourcify": "node scripts/verify-sourcify.js"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-toolbox": "^5.0.0",
+    "hardhat": "^2.22.17"
+  },
+  "dependencies": {
+    "@openzeppelin/contracts": "4.9.6",
+    "@openzeppelin/contracts-upgradeable": "4.9.6",
+    "solady": "^0.1.12"
+  }
+}

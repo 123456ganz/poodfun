@@ -1,0 +1,15 @@
+node_modules/
+.next/
+dist/
+out/
+cache/
+artifacts/
+typechain-types/
+coverage/
+.env
+.env.*
+*.log
+.wrangler/
+.vinext/
+.cloudflare/
+tsconfig.tsbuildinfo

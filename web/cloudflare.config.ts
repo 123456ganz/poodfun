@@ -3,7 +3,7 @@ import { bindings, defineConfig, defineWorker, triggers } from 'cf/config';
 export default defineConfig({
   worker: defineWorker({
     name: 'poodfun',
-    domains: ['poodfun.tiny-farm.xyz'],
+    domains: ['poodfun.xyz', 'www.poodfun.xyz'],
     entrypoint: './worker/index.ts',
     compatibilityDate: '2026-12-10',
     compatibilityFlags: ['nodejs_compat'],

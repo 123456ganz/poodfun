@@ -669,7 +669,7 @@ async function main() {
       image: '/tokens/poodg.png',
       twitter: 'https://x.com/poodfun',
       telegram: 'https://t.me/poodfun',
-      website: 'https://poodfun.tiny-farm.xyz',
+      website: 'https://poodfun.xyz',
     },
   });
 
@@ -687,7 +687,7 @@ async function main() {
       accent: '#5cc8f5',
       image: '/tokens/aethr.png',
       twitter: 'https://x.com/poodfun',
-      website: 'https://poodfun.tiny-farm.xyz',
+      website: 'https://poodfun.xyz',
     },
   });
 

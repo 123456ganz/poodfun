@@ -3,17 +3,22 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownUp,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   Download,
   ExternalLink,
   Flame,
+  Globe,
   Layers,
   Loader2,
   Lock,
+  Send,
   Shield,
   ShieldAlert,
   Sparkles,
+  Twitter,
 } from 'lucide-react';
 import { decodeEventLog, formatEther, parseEther, zeroAddress, type Address } from 'viem';
 import {
@@ -43,6 +48,7 @@ import {
 import { toUserNotice, type UserNotice } from '@/lib/friendlyErrors';
 import { VirtualCurveChart } from './VirtualCurveChart';
 import { OhlcChart } from './OhlcChart';
+import { TokenAvatar } from './TokenAvatar';
 
 export function TerminalView({
   launches,
@@ -87,6 +93,7 @@ export function TerminalView({
   const [userTokenBal, setUserTokenBal] = useState<bigint>(0n);
   const [bottomTab, setBottomTab] = useState<'trades' | 'dock' | 'disclosure'>('trades');
   const [simPoolDepthPct, setSimPoolDepthPct] = useState(5);
+  const [copiedCa, setCopiedCa] = useState(false);
 
   useEffect(() => {
     setNowSec(Math.floor(Date.now() / 1000));
@@ -553,13 +560,21 @@ export function TerminalView({
               key={l.launcher}
               type="button"
               onClick={() => onSelectLaunch(l.launcher)}
-              className={`shrink-0 inline-flex items-center gap-2 rounded-2xl border px-3.5 py-2 text-xs font-medium transition ${
+              className={`shrink-0 inline-flex items-center gap-2 rounded-2xl border px-3 py-1.5 text-xs font-medium transition ${
                 isCur
                   ? 'border-emerald-400/55 bg-emerald-400/12 text-white'
                   : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:border-slate-700 hover:text-slate-200'
               }`}
             >
-              <span className={`h-2 w-2 rounded-full ${l.launched ? 'bg-emerald-400' : 'bg-sky-400'}`} />
+              <TokenAvatar
+                src={l.image}
+                symbol={l.symbol}
+                accent={l.accent}
+                sizeClass="h-5 w-5"
+                roundedClass="rounded-md"
+                textClass="text-[8px]"
+              />
+              <span className={`h-1.5 w-1.5 rounded-full ${l.launched ? 'bg-emerald-400' : 'bg-sky-400'}`} />
               <span className="font-semibold">${l.symbol}</span>
               <span className="text-[10px] text-slate-400">/ {l.quoteInfo.symbol}</span>
             </button>
@@ -570,12 +585,14 @@ export function TerminalView({
       {/* Active Launch Header */}
       <div className="poodfun-card rounded-3xl p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3.5 min-w-0">
-          <div
-            className="h-12 w-12 rounded-2xl flex items-center justify-center font-mono-num font-bold text-base text-slate-950 shrink-0"
-            style={{ background: `linear-gradient(135deg, ${active.accent} 0%, #38BDF8 100%)` }}
-          >
-            {active.symbol.slice(0, 3)}
-          </div>
+          <TokenAvatar
+            src={active.image}
+            symbol={active.symbol}
+            accent={active.accent}
+            sizeClass="h-14 w-14"
+            roundedClass="rounded-2xl"
+            textClass="text-base"
+          />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-xl font-bold text-white">{active.name}</h2>
@@ -594,6 +611,59 @@ export function TerminalView({
               >
                 {active.launched ? 'Live on V2 AMM' : isExpired ? 'Expired · Refundable' : 'Shielded Curve Open'}
               </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const ca = active.launched ? active.token : active.launcher;
+                  navigator.clipboard?.writeText(ca).catch(() => {});
+                  setCopiedCa(true);
+                  setTimeout(() => setCopiedCa(false), 1600);
+                }}
+                className="inline-flex items-center gap-1 rounded-full border border-slate-700/80 bg-slate-900/90 px-2.5 py-0.5 font-mono-num text-[10px] text-slate-300 hover:border-emerald-400/40 hover:text-emerald-200 transition"
+              >
+                {copiedCa ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-400" /> Copied CA
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" /> CA: {shortAddr(active.launched ? active.token : active.launcher, 5, 4)}
+                  </>
+                )}
+              </button>
+              {active.twitter && (
+                <a
+                  href={active.twitter}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-white"
+                  aria-label="X / Twitter"
+                >
+                  <Twitter className="h-3.5 w-3.5" />
+                </a>
+              )}
+              {active.telegram && (
+                <a
+                  href={active.telegram}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-white"
+                  aria-label="Telegram"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                </a>
+              )}
+              {active.website && (
+                <a
+                  href={active.website}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-white"
+                  aria-label="Website"
+                >
+                  <Globe className="h-3.5 w-3.5" />
+                </a>
+              )}
             </div>
             <p className="text-xs text-slate-400 mt-0.5 truncate max-w-2xl">{active.tagline}</p>
           </div>

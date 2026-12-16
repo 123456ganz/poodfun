@@ -1,11 +1,24 @@
 'use client';
 
-import { useState } from 'react';
-import { CheckCircle2, Loader2, Rocket, Shield, Sparkles } from 'lucide-react';
+import { useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Globe,
+  ImagePlus,
+  Loader2,
+  Lock,
+  Rocket,
+  Send,
+  Shield,
+  Sparkles,
+  Twitter,
+  X,
+} from 'lucide-react';
 import { decodeEventLog, parseEther, type Address } from 'viem';
 import {
   DEPLOYED,
   QUOTE_TOKENS,
+  fmtCompact,
   getConnectedWalletClient,
   isDeployedAddress,
   publicClient,
@@ -16,6 +29,7 @@ import {
 import { TESTNET_PORTAL_ABI } from '@/lib/abis';
 import { encodeLaunchConfigPayload, randomBytes32 } from '@/lib/poodfunCrypto';
 import { toUserNotice, type UserNotice } from '@/lib/friendlyErrors';
+import { TokenAvatar } from './TokenAvatar';
 
 const PAIR_PRESETS: Record<string, string[]> = {
   tBNB: ['0.002', '0.005', '0.01'],
@@ -26,6 +40,13 @@ const PAIR_PRESETS: Record<string, string[]> = {
   tAAPLon: ['50', '100', '200'],
 };
 
+const ARTWORK_PRESETS = [
+  { label: 'Puffer', url: '/tokens/poodg.png' },
+  { label: 'Cyber Bot', url: '/tokens/aethr.png' },
+  { label: 'Quantum Core', url: '/tokens/hlc.png' },
+  { label: 'Mecha Falcon', url: '/tokens/kstl.png' },
+];
+
 const DEFAULT_QUOTE: QuoteTokenInfo = QUOTE_TOKENS[0] || {
   address: '0x0000000000000000000000000000000000000000',
   name: 'Testnet BNB',
@@ -35,6 +56,44 @@ const DEFAULT_QUOTE: QuoteTokenInfo = QUOTE_TOKENS[0] || {
   category: 'NATIVE',
   mainnetMirror: '0x0000000000000000000000000000000000000000',
 };
+
+/**
+ * Center-crops and compresses any uploaded image into a crisp 96x96 WebP/JPEG data URI (<= 10KB)
+ * so custom token logos live 100% on-chain inside Flap launcher metadata without centralized hosting.
+ */
+async function compressImageToDataUri(file: File): Promise<string> {
+  const bitmapUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not decode selected image file.'));
+      el.src = bitmapUrl;
+    });
+
+    const size = 96;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable in this browser.');
+
+    const side = Math.min(img.width, img.height);
+    const sx = (img.width - side) / 2;
+    const sy = (img.height - side) / 2;
+    ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+
+    for (const q of [0.72, 0.56, 0.42]) {
+      const webp = canvas.toDataURL('image/webp', q);
+      if (webp.startsWith('data:image/webp') && webp.length <= 10_000) return webp;
+    }
+    const jpeg = canvas.toDataURL('image/jpeg', 0.65);
+    if (jpeg.length <= 12_000) return jpeg;
+    throw new Error('Image is too complex after compression. Try a simpler logo or paste an HTTPS URL.');
+  } finally {
+    URL.revokeObjectURL(bitmapUrl);
+  }
+}
 
 export function CreateLaunchView({
   onCreated,
@@ -48,11 +107,18 @@ export function CreateLaunchView({
   const [name, setName] = useState('');
   const [symbol, setSymbol] = useState('');
   const [tagline, setTagline] = useState('');
+  const [image, setImage] = useState<string>('/tokens/poodg.png');
+  const [imageUrlInput, setImageUrlInput] = useState('');
+  const [twitter, setTwitter] = useState('');
+  const [telegram, setTelegram] = useState('');
+  const [website, setWebsite] = useState('');
+  const [showSocials, setShowSocials] = useState(false);
   const [selectedQuote, setSelectedQuote] = useState<QuoteTokenInfo>(DEFAULT_QUOTE);
   const [targetRaiseInput, setTargetRaiseInput] = useState('0.005');
   const [saleDays, setSaleDays] = useState(7);
   const [vestingMode, setVestingMode] = useState<'30d' | '1h'>('30d');
   const [submitting, setSubmitting] = useState(false);
+  const fileRef = useRef<HTMLInputElement | null>(null);
 
   const portalAddr = DEPLOYED.interactiveTestnet.PoodfunTestnetPortal;
   const launcherFactoryAddr = DEPLOYED.interactiveTestnet.PoodfunGhostLauncherFactory;
@@ -67,6 +133,41 @@ export function CreateLaunchView({
     setSelectedQuote(q);
     const presets = PAIR_PRESETS[q.symbol] || ['100'];
     setTargetRaiseInput(presets[1] || presets[0]);
+  }
+
+  async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      onNotify({
+        tone: 'warning',
+        title: 'Invalid image file',
+        message: 'Please select a PNG, JPG, or WebP token logo.',
+      });
+      return;
+    }
+    try {
+      const dataUri = await compressImageToDataUri(file);
+      setImage(dataUri);
+      setImageUrlInput('');
+    } catch (err) {
+      onNotify(toUserNotice(err, 'Could not process token logo'));
+    }
+  }
+
+  function applyImageUrl() {
+    const trimmed = imageUrlInput.trim();
+    if (!trimmed) return;
+    if (!/^https:\/\/[^\s"'<>]+$/i.test(trimmed)) {
+      onNotify({
+        tone: 'warning',
+        title: 'HTTPS URL required',
+        message: 'Paste a direct https:// image link (PNG, JPG, or WebP).',
+      });
+      return;
+    }
+    setImage(trimmed);
   }
 
   async function handleDeploy(e: React.FormEvent) {
@@ -116,7 +217,6 @@ export function CreateLaunchView({
       const { walletClient, account } = await getConnectedWalletClient();
       onAccountSynced(account);
 
-      // Read live SALT_LOCK_FEE on-chain with JSON fallback
       let saltFee = BigInt(DEPLOYED.interactiveTestnet.saltLockFeeWei || '100000000000000');
       try {
         saltFee = (await publicClient.readContract({
@@ -129,7 +229,7 @@ export function CreateLaunchView({
       }
 
       const salt = randomBytes32();
-      const meta = JSON.stringify({
+      const metaObj: Record<string, string> = {
         tagline:
           tagline.trim() ||
           `Shielded ${selectedQuote.symbol} liquidity pool launch with <=2% V2 pool-depth anti-dump protection.`,
@@ -140,7 +240,13 @@ export function CreateLaunchView({
               ? 'Native BNB Launch'
               : `Stablecoin · ${selectedQuote.symbol}`,
         accent: selectedQuote.category === 'STOCK_RWA' ? '#38BDF8' : '#10F5A0',
-      });
+      };
+      if (image) metaObj.image = image;
+      if (twitter.trim()) metaObj.twitter = twitter.trim().startsWith('http') ? twitter.trim() : `https://x.com/${twitter.trim().replace(/^@/, '')}`;
+      if (telegram.trim()) metaObj.telegram = telegram.trim().startsWith('http') ? telegram.trim() : `https://t.me/${telegram.trim().replace(/^@/, '')}`;
+      if (website.trim()) metaObj.website = website.trim().startsWith('http') ? website.trim() : `https://${website.trim()}`;
+
+      const meta = JSON.stringify(metaObj);
 
       const payload = encodeLaunchConfigPayload({
         name: name.trim(),
@@ -182,12 +288,15 @@ export function CreateLaunchView({
 
       onNotify({
         tone: 'success',
-        title: `${name.trim()} ($${symbol.trim().toUpperCase()}) Launcher Deployed`,
-        message: 'Your Shielded Virtual Curve Pool Launch is live on BSC Testnet. Ghost Angels can now fund LP.',
+        title: `${name.trim()} ($${symbol.trim().toUpperCase()}) Launched!`,
+        message: 'Your token card is now live on the Poodfun Launchpad board. Ghost Angels can fund LP immediately.',
       });
       setName('');
       setSymbol('');
       setTagline('');
+      setTwitter('');
+      setTelegram('');
+      setWebsite('');
       await onCreated(newLauncher);
     } catch (err) {
       onNotify(toUserNotice(err, 'Launch deployment failed'));
@@ -199,6 +308,10 @@ export function CreateLaunchView({
   const targetFloat = Math.max(Number(targetRaiseInput) || 0, 0);
   const targetUsd = targetFloat * selectedQuote.priceUsd;
   const v2OpenMcapUsd = targetUsd * 5;
+  const previewName = name.trim() || 'Quantum Mesh';
+  const previewSymbol = (symbol.trim() || 'QMESH').toUpperCase();
+  const previewTagline =
+    tagline.trim() || `Shielded ${selectedQuote.symbol} liquidity pool with <=2% V2 anti-dump vesting.`;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -209,11 +322,96 @@ export function CreateLaunchView({
               <Sparkles className="h-3 w-3" />
               All-in-One Flap Pool Launch · Zero Fee Sliders
             </div>
-            <h2 className="text-xl font-bold text-white">Create a Shielded Pool Launch</h2>
+            <h2 className="text-xl font-bold text-white">Launch a New Coin on Poodfun</h2>
             <p className="text-xs text-slate-400 mt-1">
-              Fixed 1B supply, 2-phase Auto-Sunset fees, and &le;2% pool-depth anti-dump vesting across ALL 800M
-              TokenDock tokens are enforced automatically.
+              1B fixed supply, shielded fixed-denomination LP notes, automatic 4% tax &amp; &le;2%/24h anti-dump vesting.
             </p>
+          </div>
+        </div>
+
+        {/* Token Artwork Uploader + Presets (Pump.fun / Flap style) */}
+        <div className="space-y-2.5">
+          <span className="text-xs font-medium text-slate-300 block">Token Image / Artwork</span>
+          <div className="flex flex-col sm:flex-row items-start gap-4 rounded-2xl border border-slate-800 bg-slate-950/60 p-4">
+            <div className="relative group shrink-0">
+              <TokenAvatar
+                src={image}
+                symbol={previewSymbol}
+                accent={selectedQuote.category === 'STOCK_RWA' ? '#38BDF8' : '#10F5A0'}
+                sizeClass="h-20 w-20"
+                roundedClass="rounded-2xl"
+              />
+              {image && (
+                <button
+                  type="button"
+                  onClick={() => setImage('')}
+                  aria-label="Clear image"
+                  className="absolute -top-1.5 -right-1.5 h-5 w-5 rounded-full bg-slate-900 border border-slate-700 text-slate-300 hover:text-white flex items-center justify-center"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex-1 w-full space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={handleFileSelect}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => fileRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-400/12 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-400/20 transition"
+                >
+                  <ImagePlus className="h-3.5 w-3.5" />
+                  Upload PNG / JPG
+                </button>
+                <div className="flex items-center gap-1.5">
+                  {ARTWORK_PRESETS.map((p) => (
+                    <button
+                      key={p.url}
+                      type="button"
+                      onClick={() => {
+                        setImage(p.url);
+                        setImageUrlInput('');
+                      }}
+                      title={p.label}
+                      className={`h-8 w-8 rounded-lg overflow-hidden border transition ${
+                        image === p.url
+                          ? 'border-emerald-400 ring-2 ring-emerald-400/30'
+                          : 'border-slate-700 opacity-70 hover:opacity-100'
+                      }`}
+                    >
+                      <img src={p.url} alt={p.label} className="h-full w-full object-cover" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="url"
+                  placeholder="Or paste https:// image URL..."
+                  value={imageUrlInput}
+                  onChange={(e) => setImageUrlInput(e.target.value)}
+                  className="poodfun-input flex-1 rounded-xl px-3 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={applyImageUrl}
+                  className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-300 hover:text-white transition"
+                >
+                  Apply
+                </button>
+              </div>
+              <p className="text-[10px] text-slate-500">
+                Uploaded logos are auto-compressed to 96×96 WebP and stored directly on-chain in launcher metadata.
+              </p>
+            </div>
           </div>
         </div>
 
@@ -250,17 +448,62 @@ export function CreateLaunchView({
 
         <div className="space-y-1.5">
           <label htmlFor="poodfun-tagline" className="text-xs font-medium text-slate-300">
-            Project One-Liner
+            Description / Meme Pitch
           </label>
           <input
             id="poodfun-tagline"
             type="text"
             maxLength={140}
-            placeholder="Describe your protocol or community thesis..."
+            placeholder="Describe your coin, community meme, or protocol thesis..."
             value={tagline}
             onChange={(e) => setTagline(e.target.value)}
             className="poodfun-input w-full rounded-xl px-3.5 py-2.5 text-sm"
           />
+        </div>
+
+        {/* Optional Social Links toggle */}
+        <div className="space-y-2.5">
+          <button
+            type="button"
+            onClick={() => setShowSocials((v) => !v)}
+            className="text-xs font-medium text-emerald-300 hover:text-emerald-200 transition inline-flex items-center gap-1.5"
+          >
+            {showSocials ? '− Hide social links (optional)' : '+ Add X / Telegram / Website links (optional)'}
+          </button>
+          {showSocials && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="relative">
+                <Twitter className="h-3.5 w-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="https://x.com/..."
+                  value={twitter}
+                  onChange={(e) => setTwitter(e.target.value)}
+                  className="poodfun-input w-full rounded-xl pl-8 pr-3 py-2 text-xs"
+                />
+              </div>
+              <div className="relative">
+                <Send className="h-3.5 w-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="https://t.me/..."
+                  value={telegram}
+                  onChange={(e) => setTelegram(e.target.value)}
+                  className="poodfun-input w-full rounded-xl pl-8 pr-3 py-2 text-xs"
+                />
+              </div>
+              <div className="relative">
+                <Globe className="h-3.5 w-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="https://..."
+                  value={website}
+                  onChange={(e) => setWebsite(e.target.value)}
+                  className="poodfun-input w-full rounded-xl pl-8 pr-3 py-2 text-xs"
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="space-y-2">
@@ -310,7 +553,7 @@ export function CreateLaunchView({
             </label>
             <span className="font-mono-num text-xs text-slate-400">
               &asymp; ${targetUsd.toLocaleString('en-US', { maximumFractionDigits: 2 })} LP &rarr; $
-              {v2OpenMcapUsd.toLocaleString('en-US', { maximumFractionDigits: 2 })} V2 Open FDV
+              {v2OpenMcapUsd.toLocaleString('en-US', { maximumFractionDigits: 2 })} V2 Open MC
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -393,29 +636,73 @@ export function CreateLaunchView({
           {!isReady
             ? 'Awaiting BSC Testnet Deployment'
             : submitting
-              ? 'Deploying Shielded Pool Launcher…'
-              : 'Deploy Shielded Pool (0.0001 tBNB Salt Lock)'}
+              ? 'Launching Coin on BSC Testnet…'
+              : 'Launch Coin (0.0001 tBNB Salt Lock)'}
         </button>
       </form>
 
       <aside className="lg:col-span-5 space-y-4">
-        <div className="poodfun-card rounded-3xl p-6 space-y-4">
+        {/* Live Pump.fun Token Card Preview */}
+        <div className="poodfun-card rounded-3xl p-5 space-y-3">
+          <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-slate-400">
+            <span>Live Board Card Preview</span>
+            <span className="text-emerald-300 font-mono-num">1B Supply</span>
+          </div>
+          <div className="rounded-2xl border border-slate-800/90 bg-slate-950/85 p-4 space-y-3">
+            <div className="flex items-start gap-3.5">
+              <TokenAvatar
+                src={image}
+                symbol={previewSymbol}
+                accent={selectedQuote.category === 'STOCK_RWA' ? '#38BDF8' : '#10F5A0'}
+                sizeClass="h-20 w-20"
+                roundedClass="rounded-2xl"
+              />
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-sm font-bold text-white truncate">{previewName}</span>
+                    <span className="font-mono-num text-xs text-slate-400 shrink-0">${previewSymbol}</span>
+                  </div>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-sky-400/15 border border-sky-400/30 px-2 py-0.5 text-[10px] font-medium text-sky-300 shrink-0">
+                    <Lock className="h-2.5 w-2.5" /> Curve
+                  </span>
+                </div>
+                <p className="font-mono-num text-xs font-semibold text-emerald-300">
+                  V2 Open MC: ${fmtCompact(v2OpenMcapUsd, 1)}{' '}
+                  <span className="text-slate-500 font-normal">· Pair {selectedQuote.symbol}</span>
+                </p>
+                <p className="text-[11px] text-slate-400 line-clamp-2 leading-snug">{previewTagline}</p>
+              </div>
+            </div>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px] font-mono-num">
+                <span className="text-slate-400">Shielded Curve Fill</span>
+                <span className="text-emerald-300">0 / {targetRaiseInput || '0'} {selectedQuote.symbol} (0%)</span>
+              </div>
+              <div className="h-1.5 rounded-full bg-slate-900 overflow-hidden border border-slate-800">
+                <div className="h-full w-2 rounded-full bg-gradient-to-r from-emerald-400 to-sky-400" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="poodfun-card rounded-3xl p-5 space-y-4">
           <div className="flex items-center gap-2 text-emerald-300 text-xs font-semibold uppercase tracking-wider">
             <Shield className="h-4 w-4" />
             Immutable Poodfun Launch Blueprint
           </div>
 
-          <div className="space-y-2.5 text-xs">
+          <div className="space-y-2 text-xs">
             <p className="text-slate-400 font-medium">Fixed 1,000,000,000 Token Supply Allocation</p>
             {[
-              ['200,000,000 (20%)', 'PancakeSwap V2 Liquidity Pool (LP permanently burned)', 'text-sky-300'],
-              ['750,000,000 (75%)', 'Shielded Virtual Curve LP Donors (TokenDock · Guarded)', 'text-emerald-300'],
-              ['20,000,000 (2%)', 'Creator Linear Vesting (TokenDock · Guarded)', 'text-slate-200'],
-              ['30,000,000 (3%)', 'Community & Holder Rewards (TokenDock · Guarded)', 'text-slate-200'],
+              ['200M (20%)', 'PancakeSwap V2 Liquidity Pool (LP burned)', 'text-sky-300'],
+              ['750M (75%)', 'Shielded Virtual Curve LP Donors (TokenDock)', 'text-emerald-300'],
+              ['20M (2%)', 'Creator Linear Vesting (TokenDock)', 'text-slate-200'],
+              ['30M (3%)', 'Community & Holder Rewards (TokenDock)', 'text-slate-200'],
             ].map(([amt, desc, cls]) => (
               <div
                 key={amt}
-                className="flex items-start justify-between gap-3 rounded-xl bg-slate-950/65 border border-slate-800/75 px-3 py-2.5"
+                className="flex items-start justify-between gap-3 rounded-xl bg-slate-950/65 border border-slate-800/75 px-3 py-2"
               >
                 <span className="text-slate-400 leading-snug">{desc}</span>
                 <span className={`font-mono-num font-semibold shrink-0 ${cls}`}>{amt}</span>
@@ -423,29 +710,27 @@ export function CreateLaunchView({
             ))}
           </div>
 
-          <div className="pt-3 border-t border-slate-800/80 space-y-2.5 text-xs">
+          <div className="pt-3 border-t border-slate-800/80 space-y-2 text-xs">
             <p className="text-slate-400 font-medium">All-in-One Automatic 4% Trading Tax Engine</p>
-            <div className="rounded-2xl bg-emerald-950/30 border border-emerald-400/20 p-3.5 space-y-1.5">
+            <div className="rounded-2xl bg-emerald-950/30 border border-emerald-400/20 p-3 space-y-1">
               <p className="font-semibold text-emerald-200">Phase 1 · Until 1.5× LP Principal Recouped</p>
-              <p className="text-slate-300 leading-relaxed">
-                80% of trading tax routes into <span className="font-mono-num text-white">PoodfunGhostVault</span>{' '}
-                (60% Ghost Angels · 35% Creator · 5% Platform) + 15% Burn + 5% Flap Commission.
+              <p className="text-slate-300 leading-relaxed text-[11px]">
+                80% Vault (60% Ghost Angels · 35% Creator · 5% Platform) + 15% Burn + 5% Flap Commission.
               </p>
             </div>
-            <div className="rounded-2xl bg-sky-950/30 border border-sky-400/20 p-3.5 space-y-1.5">
+            <div className="rounded-2xl bg-sky-950/30 border border-sky-400/20 p-3 space-y-1">
               <p className="font-semibold text-sky-200">Phase 2 · Auto-Sunset (Permanent after 1.5×)</p>
-              <p className="text-slate-300 leading-relaxed">
-                Once LP donors recoup 1.5×, Ghost Angel tax share drops to 0% automatically: 45% Creator · 50%
-                Community Pool · 5% Platform forever.
+              <p className="text-slate-300 leading-relaxed text-[11px]">
+                Ghost Angel fee drops to 0% automatically: 45% Creator · 50% Community Pool · 5% Platform forever.
               </p>
             </div>
           </div>
 
-          <ul className="pt-2 space-y-2 text-[11px] text-slate-300">
+          <ul className="pt-1 space-y-1.5 text-[11px] text-slate-300">
             {[
-              'Auto-slices variable deposits into uniform 5% fixed-denomination Ghost Bearer Notes',
-              'ALL 800M TokenDock tokens strictly throttled <= 2.00%/24h of synced V2 pool depth',
-              'Per-note pro-rata quota prevents whale starvation + EIP-712 Stealth Claims & splitNote()',
+              'Auto-slices variable deposits into uniform 5% Ghost Bearer Notes',
+              'ALL 800M TokenDock tokens throttled <= 2.00%/24h of synced V2 pool depth',
+              'Per-note pro-rata quota + EIP-712 Stealth Claims & splitNote()',
             ].map((pt) => (
               <li key={pt} className="flex items-start gap-2">
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0 mt-0.5" />

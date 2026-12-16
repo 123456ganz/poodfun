@@ -420,7 +420,7 @@ export function OhlcChart({
           aria-hidden="true"
           className="pointer-events-none absolute left-3 bottom-8 flex items-center gap-2 opacity-20 select-none"
         >
-          <img src="/poodfun-logo-192.png" alt="" className="h-8 w-8 rounded-full" />
+          <img src="/poodfun-logo-192.png" alt="" className="h-9 w-9 object-contain" />
           <span className="text-sm font-semibold tracking-tight text-[#f7f9ff]">poodfun</span>
         </div>
       </div>

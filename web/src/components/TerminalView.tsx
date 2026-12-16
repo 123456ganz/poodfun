@@ -223,47 +223,54 @@ export function TerminalView({
   }
 
   async function handleShieldedDeposit() {
-    if (!active) return;
-    if (isExpired) {
+    if (!active || active.launched || isExpired) return;
+    if (clampedDeposit <= 0n || previewSlices.length === 0 || isBelowMinTranche) {
       onNotify({
         tone: 'warning',
-        title: 'Fundraising window ended',
-        message: 'This pool reached its fundraising deadline. Depositors can refund from the Ghost Vault.',
-      });
-      return;
-    }
-    if (clampedDeposit <= 0n || isBelowMinTranche || previewSlices.length === 0) {
-      onNotify({
-        tone: 'warning',
-        title: 'Enter a valid LP deposit',
-        message: `Deposit at least ${formatExactDecimal(minTranche)} ${active.quoteInfo.symbol} (0.1% of target), or fill the remaining target.`,
+        title: isBelowMinTranche ? 'Deposit below 0.1% minimum tranche' : 'Enter a valid LP deposit',
+        message: isBelowMinTranche
+          ? `Deposit at least ${formatExactDecimal(minTranche)} ${active.quoteInfo.symbol}, or click "Fill 100%" to close the remaining curve.`
+          : `Provide a positive ${active.quoteInfo.symbol} amount within the remaining target.`,
       });
       return;
     }
 
     setDepositing(true);
     try {
-      const { walletClient, account: userAddr } = await getConnectedWalletClient();
-      onAccountSynced(userAddr);
+      const { walletClient, account: activeAcc } = await getConnectedWalletClient();
+      onAccountSynced(activeAcc);
 
-      const isNative = active.quoteToken.toLowerCase() === zeroAddress;
-      if (!isNative) {
-        const currentAllowance = (await publicClient.readContract({
+      const liveBal =
+        active.quoteToken === zeroAddress
+          ? await publicClient.getBalance({ address: activeAcc })
+          : ((await publicClient.readContract({
+              address: active.quoteToken,
+              abi: ERC20_FAUCET_ABI,
+              functionName: 'balanceOf',
+              args: [activeAcc],
+            })) as bigint);
+      if (liveBal < clampedDeposit) {
+        onNotify({
+          tone: 'warning',
+          title: `Insufficient ${active.quoteInfo.symbol} balance`,
+          message: `You need ${formatExactDecimal(clampedDeposit)} ${active.quoteInfo.symbol}, but your wallet holds ${fmtTokenWei(liveBal, 4)}.`,
+          hint: 'Open the Testnet Faucet in the top bar to mint free testnet quote pairs.',
+        });
+        return;
+      }
+
+      if (active.quoteToken !== zeroAddress) {
+        const currentAllow = (await publicClient.readContract({
           address: active.quoteToken,
           abi: ERC20_FAUCET_ABI,
           functionName: 'allowance',
-          args: [userAddr, active.launcher],
+          args: [activeAcc, active.launcher],
         })) as bigint;
 
-        if (currentAllowance < clampedDeposit) {
-          onNotify({
-            tone: 'info',
-            title: `Approve ${active.quoteInfo.symbol}`,
-            message: `Confirm the ${active.quoteInfo.symbol} approval in your wallet before depositing shielded LP.`,
-          });
+        if (currentAllow < clampedDeposit) {
           const appHash = await safeWriteContract({
             walletClient,
-            account: userAddr,
+            account: activeAcc,
             address: active.quoteToken,
             abi: ERC20_FAUCET_ABI,
             functionName: 'approve',
@@ -274,61 +281,88 @@ export function TerminalView({
       }
 
       const generated = previewSlices.map((amt) => ({
-        amount: amt,
+        amt,
         kp: createGhostNoteKeypair(),
       }));
 
-      const commitments = generated.map((g) => g.kp.commitment);
-      const amounts = generated.map((g) => g.amount);
-
       const hash = await safeWriteContract({
         walletClient,
-        account: userAddr,
+        account: activeAcc,
         address: active.launcher,
         abi: LAUNCHER_ABI,
         functionName: 'contributeShielded',
-        args: [commitments, amounts],
-        value: isNative ? clampedDeposit : 0n,
+        args: [
+          generated.map((g) => g.kp.commitment),
+          generated.map((g) => g.amt),
+        ],
+        value: active.quoteToken === zeroAddress ? clampedDeposit : 0n,
       });
 
       const rcpt = await waitForConfirmedReceipt(hash);
 
-      const minted: StoredGhostNote[] = [];
-      let cursor = 0;
+      let firstNoteId: number | null = null;
+      let launchedVault: Address | undefined;
       for (const log of rcpt.logs) {
         if (log.address.toLowerCase() !== active.launcher.toLowerCase()) continue;
         try {
           const dec = decodeEventLog({ abi: LAUNCHER_ABI, data: log.data, topics: log.topics });
-          if (dec.eventName === 'ShieldedNoteCommitted') {
-            const match = generated[cursor];
-            cursor++;
-            if (match) {
-              minted.push({
-                id: `${active.launcher.toLowerCase()}-${dec.args.noteId.toString()}`,
-                launcher: active.launcher,
-                tokenName: active.name,
-                tokenSymbol: active.symbol,
-                quoteSymbol: active.quoteInfo.symbol,
-                noteId: Number(dec.args.noteId),
-                commitment: dec.args.commitment,
-                quoteAmountWei: dec.args.quoteAmount.toString(),
-                tokenAllocationWei: dec.args.tokenAllocation.toString(),
-                claimPrivateKey: match.kp.claimPrivateKey,
-                claimSigner: match.kp.claimSigner,
-                salt: match.kp.salt,
-                createdAt: Date.now(),
-              });
-            }
+          if (dec.eventName === 'GhostTranchesCommitted') {
+            firstNoteId = Number(dec.args.firstNoteId);
+          } else if (dec.eventName === 'PoodfunPoolLaunched') {
+            launchedVault = dec.args.vault;
           }
         } catch {
-          // skip unrelated event
+          // ignore
         }
       }
 
-      if (minted.length > 0) {
-        const nextAll = addStoredNotes(minted);
-        onNotesUpdated(nextAll);
-        setLastMintedNotes(minted);
+      if (firstNoteId === null) {
+        const onChainCount = Number(
+          await publicClient.readContract({ address: active.launcher, abi: LAUNCHER_ABI, functionName: 'noteCount' })
+        );
+        firstNoteId = Math.max(onChainCount - generated.length, 0);
+      }
+
+      const exactOnChain = await Promise.all(
+        generated.map(async (g, idx) => {
+          const id = firstNoteId! + idx;
+          try {
+            const [, qAmt, tAlloc] = await publicClient.readContract({
+              address: active.launcher,
+              abi: LAUNCHER_ABI,
+              functionName: 'getNote',
+              args: [BigInt(id)],
+            });
+            return { id, qAmt, tAlloc };
+          } catch {
+            return { id, qAmt: g.amt, tAlloc: 0n };
+          }
+        })
+      );
+
+      const newStored: StoredGhostNote[] = generated.map((g, idx) => ({
+        id: `${active.launcher.toLowerCase()}:${exactOnChain[idx].id}`,
+        noteId: exactOnChain[idx].id,
+        launcher: active.launcher,
+        vault: launchedVault,
+        tokenName: active.name,
+        tokenSymbol: active.symbol,
+        quoteSymbol: active.quoteInfo.symbol,
+        quoteAmountWei: exactOnChain[idx].qAmt.toString(),
+        tokenAllocationWei: exactOnChain[idx].tAlloc.toString(),
+        commitment: g.kp.commitment,
+        salt: g.kp.salt,
+        signerPrivateKey: g.kp.signerPrivateKey,
+        signerAddress: g.kp.signerAddress,
+        createdAt: Date.now(),
+      }));
+
+      setLastMintedNotes(newStored);
+      const { merged, persisted } = addStoredNotes(newStored, notes);
+      onNotesUpdated(merged);
+
+      if (!persisted) {
+        downloadNotesReceipt(newStored, `poodfun-${active.symbol.toLowerCase()}-notes-BACKUP.json`);
       }
 
       const filledAll = clampedDeposit === remainingRaise;
@@ -336,10 +370,10 @@ export function TerminalView({
         tone: 'success',
         title: filledAll
           ? `${active.symbol} Graduated to Live V2 AMM!`
-          : `Committed ${minted.length} Shielded Ghost Note(s)`,
+          : `Committed ${newStored.length} Shielded Ghost Note(s)`,
         message: filledAll
-          ? `100% LP target reached! 1B supply minted (200M V2 Pool burned LP + 800M TokenDock) & ${minted.length} stealth keys saved.`
-          : `Auto-sliced ${formatExactDecimal(clampedDeposit)} ${active.quoteInfo.symbol} into ${minted.length} uniform Ghost Bearer Notes. Back up your receipt below.`,
+          ? `100% LP target reached! 1B supply minted (200M V2 Pool burned LP + 800M TokenDock) & ${newStored.length} stealth keys saved.`
+          : `Auto-sliced ${formatExactDecimal(clampedDeposit)} ${active.quoteInfo.symbol} into ${newStored.length} uniform Ghost Bearer Notes. Back up your receipt below.`,
       });
       await onRefreshAll();
     } catch (err) {

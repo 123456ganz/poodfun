@@ -184,7 +184,7 @@ export function PoodfunApp() {
               <img
                 src="/poodfun-logo-192.png"
                 alt="Poodfun"
-                className="h-8 w-8 rounded-lg border border-white/10 object-cover"
+                className="h-9 w-9 object-contain drop-shadow-[0_2px_10px_rgba(82,227,190,0.28)] transition-transform group-hover:scale-105"
               />
               <span className="text-[19px] font-semibold tracking-[-0.04em] text-[#f5f7ff] leading-none">
                 poodfun
@@ -354,7 +354,7 @@ export function PoodfunApp() {
       <footer className="border-t border-[#252a3b] py-5 mt-8">
         <div className="mx-auto max-w-[1440px] px-4 sm:px-6 flex flex-wrap items-center justify-between gap-4 text-xs text-[#7e869f]">
           <div className="flex items-center gap-2">
-            <img src="/poodfun-logo-192.png" alt="Poodfun" className="h-4 w-4 rounded" />
+            <img src="/poodfun-logo-192.png" alt="Poodfun" className="h-5 w-5 object-contain" />
             <span className="font-semibold text-[#f5f7ff] tracking-tight">poodfun</span>
             <span>· Shielded Liquidity. Unbreakable Charts.</span>
           </div>

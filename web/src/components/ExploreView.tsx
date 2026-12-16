@@ -264,7 +264,7 @@ export function ExploreView({
           <img
             src="/poodfun-logo-192.png"
             alt="Poodfun Pufferfish Mascot"
-            className="hidden sm:block h-20 w-20 rounded-2xl border-2 border-[#9af4d8]/45 shadow-lg shrink-0 object-cover"
+            className="hidden sm:block h-24 w-24 shrink-0 object-contain drop-shadow-[0_8px_22px_rgba(92,200,245,0.28)]"
           />
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center gap-2">

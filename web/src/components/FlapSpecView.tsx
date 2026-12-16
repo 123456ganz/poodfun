@@ -63,20 +63,20 @@ export function FlapSpecView() {
 
   const canonicalRows = [
     ['Official Flap Direct Launch Portal (BSC Testnet)', DEPLOYED.officialFlap.portal, false],
-    ['Official Flap TokenDockRouter (800M Custody)', DEPLOYED.officialFlap.tokenDockRouter, false],
+    ['Official Flap TokenDockRouter (200M Guarded Custody)', DEPLOYED.officialFlap.tokenDockRouter, false],
     ['Official Flap Guardian (Upgrade Authority)', DEPLOYED.officialFlap.guardian, false],
     ['PoodfunGhostLauncherFactory (Canonical · lf-v1)', DEPLOYED.canonicalFlapFactories.PoodfunGhostLauncherFactory, true],
     ['PoodfunGhostLauncher Beacon', DEPLOYED.canonicalFlapFactories.PoodfunGhostLauncherBeacon, true],
-    ['PoodfunGhostLauncher Implementation (v1.1.0)', DEPLOYED.canonicalFlapFactories.PoodfunGhostLauncherImpl, true],
+    ['PoodfunGhostLauncher Implementation (v1.3.0)', DEPLOYED.canonicalFlapFactories.PoodfunGhostLauncherImpl, true],
     ['PoodfunGhostVaultFactory (Canonical · pl-v1)', DEPLOYED.canonicalFlapFactories.PoodfunGhostVaultFactory, true],
     ['PoodfunGhostVault Beacon', DEPLOYED.canonicalFlapFactories.PoodfunGhostVaultBeacon, true],
-    ['PoodfunGhostVault Implementation (v1.1.0)', DEPLOYED.canonicalFlapFactories.PoodfunGhostVaultImpl, true],
+    ['PoodfunGhostVault Implementation (v1.3.0)', DEPLOYED.canonicalFlapFactories.PoodfunGhostVaultImpl, true],
   ] as [string, string, boolean][];
 
   const interactive = DEPLOYED.interactiveTestnet as Record<string, string>;
   const testnetRows = [
-    ['PoodfunTestnetPortal (Interactive Multi-Pair Hub)', interactive.PoodfunTestnetPortal],
-    ['PoodfunTestnetTokenDock (Interactive 800M Custody)', interactive.PoodfunTestnetTokenDock],
+    ['PoodfunTestnetPortal (Interactive 1-Click Instant Launch Hub)', interactive.PoodfunTestnetPortal],
+    ['PoodfunTestnetTokenDock (Interactive 200M Custody)', interactive.PoodfunTestnetTokenDock],
     ['PoodfunGhostLauncherFactory (Interactive Hub)', interactive.PoodfunGhostLauncherFactory],
     ['PoodfunGhostVaultFactory (Interactive Hub)', interactive.PoodfunGhostVaultFactory],
     ...(interactive.PoodfunGhostLauncherBeacon
@@ -92,7 +92,7 @@ export function FlapSpecView() {
       <div className="poodfun-card rounded-3xl p-6 space-y-3">
         <div className="inline-flex items-center gap-2 rounded-full bg-emerald-400/10 border border-emerald-400/25 px-3 py-1 text-xs font-medium text-emerald-300">
           <ShieldCheck className="h-3.5 w-3.5" />
-          Flap Pool Launch v1.1 Spec · Audited Architecture
+          Flap Pool Launch v1.3 Spec · Instant Shielded Launch Architecture
         </div>
         <h2 className="text-2xl font-bold text-white">Architecture, Threat Model &amp; Verified Contracts</h2>
         <p className="text-xs sm:text-sm text-slate-300 max-w-3xl leading-relaxed">
@@ -102,9 +102,10 @@ export function FlapSpecView() {
           <span className="font-mono-num text-white">DirectLaunchVaultBase</span>,{' '}
           <span className="font-mono-num text-white">DirectLaunchVaultFactoryBase</span>,{' '}
           <span className="font-mono-num text-white">IStrategy</span> +{' '}
-          <span className="font-mono-num text-white">TokenDockRouter</span>). All 800M docked tokens (750M donors, 20M
-          creator, 30M community) are guarded by a hard &le;2.00%/24h synced V2 pool-depth ceiling with per-note
-          pro-rata anti-starvation quotas and symmetric anti-flashloan bounds.
+          <span className="font-mono-num text-white">TokenDockRouter</span>). Every launch seeds{' '}
+          <span className="text-white font-medium">800M (80%) directly into a burned-LP V2 public pool</span>, with all
+          200M docked tokens (100M Ghost LP angels, 80M community stealth rewards, 20M creator) throttled by a hard
+          &le;2.00%/24h live synced V2 pool-depth ceiling.
         </p>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
@@ -156,16 +157,16 @@ export function FlapSpecView() {
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {[
           {
-            title: '1. EIP-712 Stealth Bearer Custody',
-            desc: 'Ghost Bearer Notes commit only keccak256(abi.encode(claimSigner, salt)) on-chain—decoupling Vault beneficiary wallets from LP funding wallets. Canonical EIP-712 tickets settle to fresh wallets via optional <=1% Gasless Relayers (quote-paid in Phase 1, token-paid in Phase 2). Per-note salted refund hashes block cross-launch wallet rainbow tables.',
+            title: '1. Zero-Friction 1-Click Shielded Stealth Buy',
+            desc: 'Traders toggle Shielded Stealth Buy right inside the V2 Buy ticket (zero registration, zero commit-reveal wait). swapBuyTo() settles atomically and routes tokens directly to an unlinked fresh ephemeral stealth address stored client-side in Ghost Vault—breaking holder correlation on BscScan.',
           },
           {
-            title: '2. Uniform Slicing & Honest v2 ZK Roadmap',
-            desc: 'Variable deposits auto-slice into uniform 5% fixed-denomination tranches in 1 atomic tx, and solvency-proved splitNote() (512-bit ceilDiv) enables private bearer division. Threat-model note: in v1.1, plaintext noteId indices in deposit/claim events remain graph-visible to advanced chain analysts; v2 upgrades note proofs to Poseidon Merkle Groth16 nullifiers for full cryptographic unlinkability.',
+            title: '2. Background EIP-712 Ghost Bearer Notes & splitNote()',
+            desc: 'Instant launches & LP seeds automatically slice into uniform 5% fixed-denomination EIP-712 commitments keccak256(abi.encode(claimSigner, salt)). Claims settle to any fresh wallet via optional <=1% Gasless Relayers (quote-paid in Phase 1, token-paid in Phase 2), with solvency-proved splitNote() and a v2 Poseidon Merkle Groth16 roadmap.',
           },
           {
-            title: '3. All-800M Liquidity-Guarded Anti-Nuke',
-            desc: 'ALL 800M docked tokens (750M donors, 20M creator, 30M community) share a hard <=2.00%/24h cap against min(synced V2 reserve, live balance) with symmetric -25%/+25% anti-flashloan bounds and per-note pro-rata anti-starvation quotas—preventing $10M MCAP vesting crashes and whale claim monopolies.',
+            title: '3. 80% Public Float + All-200M Anti-Nuke Guard',
+            desc: '800M (80%) enters the burned-LP V2 pool immediately for healthy public holder distribution. ALL 200M docked tokens (100M LP seeders, 80M community rewards, 20M creator) share a strict <=2.00%/24h live synced V2 pool-depth cap (+25% upper-clamp anti-flashloan + per-note pro-rata anti-starvation).',
           },
         ].map((box) => (
           <div key={box.title} className="poodfun-card rounded-3xl p-5 space-y-2">

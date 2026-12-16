@@ -81,9 +81,9 @@ async function main() {
   const rawGasPrice = feeData.gasPrice || ethers.parseUnits('0.1', 'gwei');
   // Pin legacy gasPrice explicitly on every tx so actual BSC Testnet cost matches gasPrice (not 10x EIP-1559 maxFeePerGas!)
   const gasPrice = rawGasPrice;
-  const estNeeded = gasPrice * 45_000_000n + ethers.parseEther('0.004');
+  const estNeeded = gasPrice * 30_000_000n + ethers.parseEther('0.004');
 
-  console.log(`\n=== Poodfun v1.2 Hardened BSC Testnet Deployment ===`);
+  console.log(`\n=== Poodfun v1.3 Instant Shielded Launch BSC Testnet Deployment ===`);
   console.log(`Network:   chainId=${net.chainId}`);
   console.log(`Deployer:  ${deployer.address}`);
   console.log(`Balance:   ${ethers.formatEther(bal)} tBNB`);
@@ -103,11 +103,14 @@ async function main() {
   const txOpts = (extra = {}) => ({ nonce: nextNonce++, gasPrice, ...extra });
   const takeNonce = () => nextNonce++;
 
+  const prevManifestPath = path.resolve(__dirname, '../deployments/bscTestnet.json');
+  const prevManifest = fs.existsSync(prevManifestPath) ? JSON.parse(fs.readFileSync(prevManifestPath, 'utf8')) : null;
+
   const creationTxHashes = {};
   const deployment = {
     network: 'bscTestnet',
     chainId: 97,
-    version: 'v1.1.0',
+    version: 'v1.3.0',
     deployedAt: new Date().toISOString(),
     deployer: deployer.address,
     officialFlap: OFFICIAL_FLAP,
@@ -247,8 +250,8 @@ async function main() {
   creationTxHashes[deployment.interactiveTestnet.PoodfunGhostVaultImpl] = rcptIntVF.hash;
   saveManifest(deployment);
 
-  // 3. Multi-Pair Quote Faucets
-  console.log('\n[3/4] Deploying Multi-Pair Quote Faucets...');
+  // 3. Multi-Pair Quote Faucets (reuse already-deployed & verified v1.2 faucets to save gas and preserve user balances!)
+  console.log('\n[3/4] Wiring Multi-Pair Quote Faucets...');
   const quoteSpecs = [
     { key: 'tUSDT', name: 'Testnet Tether USD', symbol: 'tUSDT', drip: '5000', priceUsd: '1', category: 'STABLECOIN', mainnetMirror: '0x55d398326f99059fF775485246999027B3197955' },
     { key: 'tUSD1', name: 'Testnet World Liberty USD1', symbol: 'tUSD1', drip: '5000', priceUsd: '1', category: 'STABLECOIN', mainnetMirror: '0x8d0D000Ee44948FC98c9B98A4FA4921476f08B0d' },
@@ -259,17 +262,30 @@ async function main() {
 
   const quoteInstances = {};
   for (const spec of quoteSpecs) {
-    const c = await QuoteFaucet.deploy(
-      spec.name,
-      spec.symbol,
-      ethers.parseEther(spec.drip),
-      ethers.parseEther(spec.priceUsd),
-      spec.category,
-      { nonce: takeNonce(), gasPrice }
-    );
-    const rcpt = await c.deploymentTransaction().wait(2);
-    const addr = await c.getAddress();
-    creationTxHashes[addr] = rcpt.hash;
+    const existing = prevManifest?.quoteTokens?.[spec.key]?.address;
+    let c;
+    let addr;
+    if (existing && (await ethers.provider.getCode(existing)) !== '0x') {
+      c = await ethers.getContractAt('PoodfunTestnetQuoteToken', existing);
+      addr = existing;
+      if (prevManifest?.creationTxHashes?.[addr]) {
+        creationTxHashes[addr] = prevManifest.creationTxHashes[addr];
+      }
+      console.log(`  ${spec.symbol.padEnd(8)} (${spec.category}): ${addr} [REUSED]`);
+    } else {
+      c = await QuoteFaucet.deploy(
+        spec.name,
+        spec.symbol,
+        ethers.parseEther(spec.drip),
+        ethers.parseEther(spec.priceUsd),
+        spec.category,
+        { nonce: takeNonce(), gasPrice }
+      );
+      const rcpt = await c.deploymentTransaction().wait(2);
+      addr = await c.getAddress();
+      creationTxHashes[addr] = rcpt.hash;
+      console.log(`  ${spec.symbol.padEnd(8)} (${spec.category}): ${addr} [DEPLOYED]`);
+    }
     quoteInstances[spec.key] = c;
     deployment.quoteTokens[spec.key] = {
       address: addr,
@@ -281,25 +297,38 @@ async function main() {
       category: spec.category,
       mainnetMirror: spec.mainnetMirror,
     };
-    console.log(`  ${spec.symbol.padEnd(8)} (${spec.category}): ${addr}`);
   }
   saveManifest(deployment);
 
-  // 4. Seed 4 Live Flagship Launches
-  console.log('\n[4/4] Seeding 4 Live Flagship Launches on BSC Testnet...');
+  // Ensure deployer has fresh faucet balances for seeding
+  if ((await quoteInstances.tTSLAon.balanceOf(deployer.address)) < ethers.parseEther('250')) {
+    await waitTx(quoteInstances.tTSLAon.claimFaucet({ nonce: takeNonce(), gasPrice }), 'Mint tTSLAon for seeding');
+    await waitTx(quoteInstances.tTSLAon.claimFaucet({ nonce: takeNonce(), gasPrice }), 'Mint tTSLAon #2');
+  }
+  if ((await quoteInstances.tNVDAon.balanceOf(deployer.address)) < ethers.parseEther('350')) {
+    await waitTx(quoteInstances.tNVDAon.claimFaucet({ nonce: takeNonce(), gasPrice }), 'Mint tNVDAon for seeding');
+    await waitTx(quoteInstances.tNVDAon.claimFaucet({ nonce: takeNonce(), gasPrice }), 'Mint tNVDAon #2');
+  }
+  if ((await quoteInstances.tUSD1.balanceOf(deployer.address)) < ethers.parseEther('2000')) {
+    await waitTx(quoteInstances.tUSD1.claimFaucet({ nonce: takeNonce(), gasPrice }), 'Mint tUSD1 for seeding');
+  }
 
-  // Launch #1: POODG / tBNB (LIVE V2)
+  // 4. Seed 4 Live Flagship Launches (3 Instant 1-Click Live V2 + 1 Optional Ghost Seed Curve!)
+  console.log('\n[4/4] Seeding 4 Live v1.3 Flagship Launches on BSC Testnet...');
+
+  // Launch #1: POODG / tBNB (1-CLICK INSTANT LIVE V2 — 80% Public Float!)
   {
     const targetRaise = ethers.parseEther('0.002');
     const cfg = {
       name: 'Poodfun Genesis',
       symbol: 'POODG',
       meta: JSON.stringify({
-        tagline: 'Flagship Shielded BNB Liquidity Launch — 1B Supply, All-800M <=2%/24h Anti-Dump Guard',
+        tagline: 'Flagship Instant Shielded BNB Launch — 80% Live V2 Public Pool (LP Burned) & 1-Click Stealth Buy',
         category: 'DeFi / Privacy',
-        accent: '#10F5A0',
+        accent: '#52e3be',
+        image: '/tokens/poodg.png',
       }),
-      salt: makeLaunchSalt('poodg'),
+      salt: makeLaunchSalt('poodg-v13'),
       quoteToken: ethers.ZeroAddress,
       targetRaise,
       saleDuration: 7 * 86400,
@@ -308,22 +337,19 @@ async function main() {
       vaultFactory: interactiveVaultFactoryAddr,
       platformTreasury: deployer.address,
     };
-    const rcptCreate = await waitTx(
-      portal.newLauncher(interactiveLauncherFactoryAddr, encodeLaunchConfig(cfg), { value: saltFee, nonce: takeNonce(), gasPrice }),
-      'Create Launch #1 POODG (tBNB)'
-    );
-    const launcherAddr = extractLauncherFromReceipt(portal, rcptCreate);
-    const launcher = await ethers.getContractAt('PoodfunGhostLauncher', launcherAddr);
-
     const notes = [0, 1, 2, 3].map(() => makeRandomGhostNote());
     const rcptLaunch = await waitTx(
-      launcher.contributeShielded(
+      portal.instantLaunchCoin(
+        interactiveLauncherFactoryAddr,
+        encodeLaunchConfig(cfg),
         notes.map((n) => n.commitment),
         [0, 1, 2, 3].map(() => ethers.parseEther('0.0005')),
-        { value: targetRaise, nonce: takeNonce(), gasPrice }
+        { value: saltFee + targetRaise, nonce: takeNonce(), gasPrice }
       ),
-      'Fund 4 uniform Ghost Notes & launch POODG V2 Pool'
+      '1-Click Instant Launch #1 POODG (tBNB -> 80% V2 Pool)'
     );
+    const launcherAddr = extractLauncherFromReceipt(portal, rcptLaunch);
+    const launcher = await ethers.getContractAt('PoodfunGhostLauncher', launcherAddr);
 
     const tokenAddr = await launcher.token();
     const poolAddr = await launcher.pool();
@@ -332,18 +358,19 @@ async function main() {
     creationTxHashes[poolAddr] = rcptLaunch.hash;
     const pool = await ethers.getContractAt('PoodfunV2AmmPool', poolAddr);
     const tok = await ethers.getContractAt('PoodfunLaunchedToken', tokenAddr);
+    const stealthAddr = ethers.Wallet.createRandom().address;
 
     await waitTx(pool.swapBuy(ethers.parseEther('0.0004'), 1n, { value: ethers.parseEther('0.0004'), nonce: takeNonce(), gasPrice }), 'POODG Buy #1');
-    await waitTx(pool.swapBuy(ethers.parseEther('0.0006'), 1n, { value: ethers.parseEther('0.0006'), nonce: takeNonce(), gasPrice }), 'POODG Buy #2');
-    const sellAmt = (await tok.balanceOf(deployer.address)) / 4n;
-    await waitTx(tok.approve(poolAddr, sellAmt, { nonce: takeNonce() }), 'POODG Approve Sell');
-    await waitTx(pool.swapSell(sellAmt, 1n, { nonce: takeNonce() }), 'POODG Sell #1');
+    await waitTx(pool.swapBuyTo(ethers.parseEther('0.0006'), 1n, stealthAddr, { value: ethers.parseEther('0.0006'), nonce: takeNonce(), gasPrice }), 'POODG Shielded Buy #2');
+    const sellAmt = (await tok.balanceOf(deployer.address)) / 3n;
+    await waitTx(tok.approve(poolAddr, sellAmt, { nonce: takeNonce(), gasPrice }), 'POODG Approve Sell');
+    await waitTx(pool.swapSell(sellAmt, 1n, { nonce: takeNonce(), gasPrice }), 'POODG Sell #1');
 
     deployment.seededLaunches.push({ name: 'Poodfun Genesis', symbol: 'POODG', quote: 'tBNB', launcher: launcherAddr, token: tokenAddr, pool: poolAddr, vault: vaultAddr, status: 'LIVE_V2' });
     saveManifest(deployment);
   }
 
-  // Launch #2: AETHR / tTSLAon (LIVE V2 Stock Pair!)
+  // Launch #2: AETHR / tTSLAon (1-CLICK INSTANT LIVE V2 Stock Pair!)
   {
     const tsla = quoteInstances.tTSLAon;
     const targetRaise = ethers.parseEther('100');
@@ -351,11 +378,12 @@ async function main() {
       name: 'Aether Robotics',
       symbol: 'AETHR',
       meta: JSON.stringify({
-        tagline: 'Autonomous Humanoid Intelligence — Paired Directly Against Ondo TSLAon Stock Liquidity',
+        tagline: 'Autonomous Robotics Paired Against Real Ondo TSLAon Stock Liquidity — 80% V2 Public Float',
         category: 'AI / Stock Pair',
-        accent: '#38BDF8',
+        accent: '#5cc8f5',
+        image: '/tokens/aethr.png',
       }),
-      salt: makeLaunchSalt('aethr'),
+      salt: makeLaunchSalt('aethr-v13'),
       quoteToken: await tsla.getAddress(),
       targetRaise,
       saleDuration: 7 * 86400,
@@ -364,23 +392,20 @@ async function main() {
       vaultFactory: interactiveVaultFactoryAddr,
       platformTreasury: deployer.address,
     };
-    const rcptCreate = await waitTx(
-      portal.newLauncher(interactiveLauncherFactoryAddr, encodeLaunchConfig(cfg), { value: saltFee, nonce: takeNonce(), gasPrice }),
-      'Create Launch #2 AETHR (tTSLAon)'
-    );
-    const launcherAddr = extractLauncherFromReceipt(portal, rcptCreate);
-    const launcher = await ethers.getContractAt('PoodfunGhostLauncher', launcherAddr);
-
-    await waitTx(tsla.approve(launcherAddr, targetRaise, { nonce: takeNonce() }), 'Approve 100 tTSLAon');
+    await waitTx(tsla.approve(portalAddr, targetRaise, { nonce: takeNonce(), gasPrice }), 'Approve 100 tTSLAon for Instant Launch');
     const notes = [0, 1, 2, 3, 4].map(() => makeRandomGhostNote());
     const rcptLaunch = await waitTx(
-      launcher.contributeShielded(
+      portal.instantLaunchCoin(
+        interactiveLauncherFactoryAddr,
+        encodeLaunchConfig(cfg),
         notes.map((n) => n.commitment),
         [0, 1, 2, 3, 4].map(() => ethers.parseEther('20')),
-        { nonce: takeNonce(), gasPrice }
+        { value: saltFee, nonce: takeNonce(), gasPrice }
       ),
-      'Fund 5 uniform 20 tTSLAon Ghost Notes & launch AETHR V2 Pool'
+      '1-Click Instant Launch #2 AETHR (tTSLAon -> 80% V2 Pool)'
     );
+    const launcherAddr = extractLauncherFromReceipt(portal, rcptLaunch);
+    const launcher = await ethers.getContractAt('PoodfunGhostLauncher', launcherAddr);
 
     const tokenAddr = await launcher.token();
     const poolAddr = await launcher.pool();
@@ -389,75 +414,87 @@ async function main() {
     creationTxHashes[poolAddr] = rcptLaunch.hash;
     const pool = await ethers.getContractAt('PoodfunV2AmmPool', poolAddr);
     const tok = await ethers.getContractAt('PoodfunLaunchedToken', tokenAddr);
+    const stealthAddr = ethers.Wallet.createRandom().address;
 
-    await waitTx(tsla.approve(poolAddr, ethers.parseEther('120'), { nonce: takeNonce() }), 'Approve tTSLAon for swaps');
-    await waitTx(pool.swapBuy(ethers.parseEther('25'), 1n, { nonce: takeNonce() }), 'AETHR Buy 25 tTSLAon');
-    await waitTx(pool.swapBuy(ethers.parseEther('40'), 1n, { nonce: takeNonce() }), 'AETHR Buy 40 tTSLAon');
-    const sellAethr = (await tok.balanceOf(deployer.address)) / 5n;
-    await waitTx(tok.approve(poolAddr, sellAethr, { nonce: takeNonce() }), 'Approve AETHR Sell');
-    await waitTx(pool.swapSell(sellAethr, 1n, { nonce: takeNonce() }), 'AETHR Sell');
-    await waitTx(pool.swapBuy(ethers.parseEther('35'), 1n, { nonce: takeNonce() }), 'AETHR Buy 35 tTSLAon');
+    await waitTx(tsla.approve(poolAddr, ethers.parseEther('120'), { nonce: takeNonce(), gasPrice }), 'Approve tTSLAon for swaps');
+    await waitTx(pool.swapBuy(ethers.parseEther('25'), 1n, { nonce: takeNonce(), gasPrice }), 'AETHR Buy 25 tTSLAon');
+    await waitTx(pool.swapBuyTo(ethers.parseEther('40'), 1n, stealthAddr, { nonce: takeNonce(), gasPrice }), 'AETHR Shielded Buy 40 tTSLAon');
+    const sellAethr = (await tok.balanceOf(deployer.address)) / 4n;
+    await waitTx(tok.approve(poolAddr, sellAethr, { nonce: takeNonce(), gasPrice }), 'Approve AETHR Sell');
+    await waitTx(pool.swapSell(sellAethr, 1n, { nonce: takeNonce(), gasPrice }), 'AETHR Sell');
+    await waitTx(pool.swapBuy(ethers.parseEther('35'), 1n, { nonce: takeNonce(), gasPrice }), 'AETHR Buy 35 tTSLAon');
 
     deployment.seededLaunches.push({ name: 'Aether Robotics', symbol: 'AETHR', quote: 'tTSLAon', launcher: launcherAddr, token: tokenAddr, pool: poolAddr, vault: vaultAddr, status: 'LIVE_V2' });
     saveManifest(deployment);
   }
 
-  // Launch #3: HLC / tNVDAon (OPEN FUNDRAISING 40%)
+  // Launch #3: HLC / tNVDAon (1-CLICK INSTANT LIVE V2 Stock Pair!)
   {
     const nvda = quoteInstances.tNVDAon;
-    const targetRaise = ethers.parseEther('200');
+    const targetRaise = ethers.parseEther('160');
     const cfg = {
       name: 'Helios Compute',
       symbol: 'HLC',
       meta: JSON.stringify({
-        tagline: 'Decentralized GPU Inference Network — Shielded LP Curve Paired With Ondo NVDAon',
+        tagline: 'Decentralized GPU Inference Network — Instant 80% V2 Pool Paired With Ondo NVDAon',
         category: 'DePIN / Stock Pair',
-        accent: '#34D399',
+        accent: '#48dfa8',
+        image: '/tokens/hlc.png',
       }),
-      salt: makeLaunchSalt('hlc'),
+      salt: makeLaunchSalt('hlc-v13'),
       quoteToken: await nvda.getAddress(),
       targetRaise,
-      saleDuration: 14 * 86400,
+      saleDuration: 7 * 86400,
       vestingDuration: 30 * 86400,
       epochDuration: 86400,
       vaultFactory: interactiveVaultFactoryAddr,
       platformTreasury: deployer.address,
     };
-    const rcptCreate = await waitTx(
-      portal.newLauncher(interactiveLauncherFactoryAddr, encodeLaunchConfig(cfg), { value: saltFee, nonce: takeNonce(), gasPrice }),
-      'Create Launch #3 HLC (tNVDAon)'
+    await waitTx(nvda.approve(portalAddr, targetRaise, { nonce: takeNonce(), gasPrice }), 'Approve 160 tNVDAon for Instant Launch');
+    const notes = [0, 1, 2, 3].map(() => makeRandomGhostNote());
+    const rcptLaunch = await waitTx(
+      portal.instantLaunchCoin(
+        interactiveLauncherFactoryAddr,
+        encodeLaunchConfig(cfg),
+        notes.map((n) => n.commitment),
+        [0, 1, 2, 3].map(() => ethers.parseEther('40')),
+        { value: saltFee, nonce: takeNonce(), gasPrice }
+      ),
+      '1-Click Instant Launch #3 HLC (tNVDAon -> 80% V2 Pool)'
     );
-    const launcherAddr = extractLauncherFromReceipt(portal, rcptCreate);
+    const launcherAddr = extractLauncherFromReceipt(portal, rcptLaunch);
     const launcher = await ethers.getContractAt('PoodfunGhostLauncher', launcherAddr);
 
-    await waitTx(nvda.approve(launcherAddr, ethers.parseEther('80'), { nonce: takeNonce() }), 'Approve 80 tNVDAon');
-    const notes = [0, 1, 2, 3].map(() => makeRandomGhostNote());
-    await waitTx(
-      launcher.contributeShielded(
-        notes.map((n) => n.commitment),
-        [0, 1, 2, 3].map(() => ethers.parseEther('20')),
-        { nonce: takeNonce(), gasPrice }
-      ),
-      'Seed 40% Shielded Curve (4 x 20 tNVDAon Ghost Notes)'
-    );
+    const tokenAddr = await launcher.token();
+    const poolAddr = await launcher.pool();
+    const vaultAddr = await launcher.vault();
+    creationTxHashes[tokenAddr] = rcptLaunch.hash;
+    creationTxHashes[poolAddr] = rcptLaunch.hash;
+    const pool = await ethers.getContractAt('PoodfunV2AmmPool', poolAddr);
+    const stealthAddr = ethers.Wallet.createRandom().address;
 
-    deployment.seededLaunches.push({ name: 'Helios Compute', symbol: 'HLC', quote: 'tNVDAon', launcher: launcherAddr, status: 'FUNDRAISING' });
+    await waitTx(nvda.approve(poolAddr, ethers.parseEther('90'), { nonce: takeNonce(), gasPrice }), 'Approve tNVDAon for swaps');
+    await waitTx(pool.swapBuyTo(ethers.parseEther('35'), 1n, stealthAddr, { nonce: takeNonce(), gasPrice }), 'HLC Shielded Buy 35 tNVDAon');
+    await waitTx(pool.swapBuy(ethers.parseEther('50'), 1n, { nonce: takeNonce(), gasPrice }), 'HLC Buy 50 tNVDAon');
+
+    deployment.seededLaunches.push({ name: 'Helios Compute', symbol: 'HLC', quote: 'tNVDAon', launcher: launcherAddr, token: tokenAddr, pool: poolAddr, vault: vaultAddr, status: 'LIVE_V2' });
     saveManifest(deployment);
   }
 
-  // Launch #4: KSTL / tUSD1 (OPEN FUNDRAISING 30%)
+  // Launch #4: KSTL / tUSD1 (OPTIONAL FAST GHOST SEED POOL — 60% Filled, Ready for 1-Click Fill & Graduate Demo!)
   {
     const usd1 = quoteInstances.tUSD1;
-    const targetRaise = ethers.parseEther('5000');
+    const targetRaise = ethers.parseEther('2500');
     const cfg = {
       name: 'Kestrel AI',
       symbol: 'KSTL',
       meta: JSON.stringify({
-        tagline: 'Autonomous On-Chain Research Agents — Paired Against World Liberty USD1 Stablecoin',
+        tagline: 'Autonomous On-Chain Research Agents — Fast Ghost Seed Pool Paired With World Liberty USD1',
         category: 'AI Agents / USD1',
         accent: '#60A5FA',
+        image: '/tokens/kstl.png',
       }),
-      salt: makeLaunchSalt('kstl'),
+      salt: makeLaunchSalt('kstl-v13'),
       quoteToken: await usd1.getAddress(),
       targetRaise,
       saleDuration: 14 * 86400,
@@ -468,12 +505,12 @@ async function main() {
     };
     const rcptCreate = await waitTx(
       portal.newLauncher(interactiveLauncherFactoryAddr, encodeLaunchConfig(cfg), { value: saltFee, nonce: takeNonce(), gasPrice }),
-      'Create Launch #4 KSTL (tUSD1)'
+      'Create Launch #4 KSTL (tUSD1 Optional Ghost Seed)'
     );
     const launcherAddr = extractLauncherFromReceipt(portal, rcptCreate);
     const launcher = await ethers.getContractAt('PoodfunGhostLauncher', launcherAddr);
 
-    await waitTx(usd1.approve(launcherAddr, ethers.parseEther('1500'), { nonce: takeNonce() }), 'Approve 1500 tUSD1');
+    await waitTx(usd1.approve(launcherAddr, ethers.parseEther('1500'), { nonce: takeNonce(), gasPrice }), 'Approve 1500 tUSD1');
     const notes = [0, 1, 2].map(() => makeRandomGhostNote());
     await waitTx(
       launcher.contributeShielded(
@@ -481,7 +518,7 @@ async function main() {
         [0, 1, 2].map(() => ethers.parseEther('500')),
         { nonce: takeNonce(), gasPrice }
       ),
-      'Seed 30% Shielded Curve (3 x 500 tUSD1 Ghost Notes)'
+      'Seed 60% Ghost Seed Pool (3 x 500 tUSD1 Ghost Notes)'
     );
 
     deployment.seededLaunches.push({ name: 'Kestrel AI', symbol: 'KSTL', quote: 'tUSD1', launcher: launcherAddr, status: 'FUNDRAISING' });

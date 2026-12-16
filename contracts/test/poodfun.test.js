@@ -3,9 +3,9 @@ const { ethers } = require('hardhat');
 const { time } = require('@nomicfoundation/hardhat-network-helpers');
 
 const TOTAL_SUPPLY = ethers.parseEther('1000000000'); // 1B
-const POOL_TOKEN = ethers.parseEther('200000000'); // 200M (20%)
-const RESERVE_TOKEN = ethers.parseEther('800000000'); // 800M (80%)
-const CURVE_DONOR_TOKENS = ethers.parseEther('750000000'); // 750M (75%)
+const POOL_TOKEN = ethers.parseEther('800000000'); // 800M (80% instant public float in V2 Pool, LP burned)
+const RESERVE_TOKEN = ethers.parseEther('200000000'); // 200M (20% guarded in TokenDock)
+const CURVE_DONOR_TOKENS = ethers.parseEther('100000000'); // 100M (10% Ghost LP Seeders)
 
 const coder = ethers.AbiCoder.defaultAbiCoder();
 
@@ -82,7 +82,7 @@ async function signEip712Split(
   });
 }
 
-describe('Poodfun v1.1 — Hardened Security, Flap Spec & Anti-Nuke Audit Regression Suite', function () {
+describe('Poodfun v1.3 — Instant Shielded Launch (80% V2), 1-Click Shielded Buy & Anti-Nuke Suite', function () {
   async function deployStack() {
     const [deployer, guardian, creator, treasury, donorA, donorB, trader, relayer, freshWallet1, freshWallet2] =
       await ethers.getSigners();
@@ -165,7 +165,7 @@ describe('Poodfun v1.1 — Hardened Security, Flap Spec & Anti-Nuke Audit Regres
     );
   });
 
-  it('2. Shielded Virtual Curve (alpha=0.40) conserves exact 750M tokens & blocks 1-wei front-run DustTranche griefing', async function () {
+  it('2. Shielded Virtual Curve (alpha=0.40) conserves exact 100M angel bonus tokens & blocks 1-wei front-run DustTranche griefing', async function () {
     const { portal, launcherFactory, vaultFactory, creator, treasury, donorA, donorB } = await deployStack();
     const targetRaise = ethers.parseEther('10');
     const saltFee = await portal.SALT_LOCK_FEE();
@@ -193,8 +193,8 @@ describe('Poodfun v1.1 — Hardened Security, Flap Spec & Anti-Nuke Audit Regres
       launcher.connect(donorA).contributeShielded([dustNote.commitment], [1n], { value: 1n })
     ).to.be.revertedWithCustomError(launcher, 'DustTranche');
 
-    // Earliest 10% donor gets exact 210M tokens
-    expect(await launcher.previewCurveTokensOut(ethers.parseEther('1'))).to.equal(ethers.parseEther('210000000'));
+    // Earliest 10% donor gets exact 28M tokens (28% of 100M angel pool: 140M - (2*140M/2.5) = 28M)
+    expect(await launcher.previewCurveTokensOut(ethers.parseEther('1'))).to.equal(ethers.parseEther('28000000'));
 
     const n0 = makeGhostNote();
     const n1 = makeGhostNote();
@@ -520,13 +520,12 @@ describe('Poodfun v1.1 — Hardened Security, Flap Spec & Anti-Nuke Audit Regres
     expect(await launcher.isNoteRefunded(1)).to.equal(true);
   });
 
-  it('7. Enforces Flap security boundaries: onlyHub, non-factory rejection & PoodfunV2AmmPool.seed() onlyPortal', async function () {
+  it('7. Enforces Flap security boundaries: onlyHub, non-factory rejection & UnsupportedQuoteToken upfront check', async function () {
     const { portal, launcherFactory, vaultFactory, donorA } = await deployStack();
     await expect(launcherFactory.connect(donorA).newLauncher(donorA.address, '0x')).to.be.reverted;
     await expect(vaultFactory.connect(donorA).newVault(donorA.address, donorA.address, 2, '0x')).to.be.reverted;
     await expect(portal.connect(donorA).newLauncher(donorA.address, '0x')).to.be.revertedWith('FACTORY_NOT_ENABLED');
 
-    // Audit Pass-2 M-01 fix: unsupported quote token (EOA / non-18-dec) MUST be rejected at newLauncher() upfront!
     const badCfg = {
       name: 'Bad Quote',
       symbol: 'BADQ',
@@ -544,5 +543,93 @@ describe('Poodfun v1.1 — Hardened Security, Flap Spec & Anti-Nuke Audit Regres
     await expect(
       portal.connect(donorA).newLauncher(await launcherFactory.getAddress(), encodeLaunchConfig(badCfg), { value: saltFee })
     ).to.be.revertedWithCustomError(launcherFactory, 'UnsupportedQuoteToken');
+  });
+
+  it('8. 1-Click instantLaunchCoin() (BNB & tTSLAon Stock) opens 80% V2 Pool atomically & swapBuyTo() delivers tokens to unlinked Stealth Address', async function () {
+    const { dock, portal, launcherFactory, vaultFactory, tsla, creator, treasury, trader, freshWallet1, freshWallet2 } =
+      await deployStack();
+    const saltFee = await portal.SALT_LOCK_FEE();
+
+    // A) 1-Click Instant Native BNB Launch (single transaction!)
+    const targetBnb = ethers.parseEther('0.5');
+    const cfgBnb = {
+      name: 'Instant Puff',
+      symbol: 'IPUFF',
+      meta: '{"tagline":"1-click instant shielded launch"}',
+      salt: ethers.id('poodfun-instant-bnb-v13'),
+      quoteToken: ethers.ZeroAddress,
+      targetRaise: targetBnb,
+      saleDuration: 7 * 86400,
+      vestingDuration: 30 * 86400,
+      epochDuration: 86400,
+      vaultFactory: await vaultFactory.getAddress(),
+      platformTreasury: treasury.address,
+    };
+    const notesBnb = [makeGhostNote(), makeGhostNote()];
+    await expect(
+      portal.connect(creator).instantLaunchCoin(
+        await launcherFactory.getAddress(),
+        encodeLaunchConfig(cfgBnb),
+        notesBnb.map((n) => n.commitment),
+        [ethers.parseEther('0.25'), ethers.parseEther('0.25')],
+        { value: saltFee + targetBnb }
+      )
+    ).to.emit(portal, 'FlapDirectLaunched');
+
+    const bnbLauncherAddr = (await portal.getAllLaunchers())[0];
+    const bnbLauncher = await ethers.getContractAt('PoodfunGhostLauncher', bnbLauncherAddr);
+    expect(await bnbLauncher.launched()).to.equal(true);
+    expect(await bnbLauncher.creator()).to.equal(creator.address);
+
+    const bnbToken = await ethers.getContractAt('PoodfunLaunchedToken', await bnbLauncher.token());
+    const bnbPool = await ethers.getContractAt('PoodfunV2AmmPool', await bnbLauncher.pool());
+    const bnbVaultAddr = await bnbLauncher.vault();
+    expect(await bnbToken.balanceOf(await bnbPool.getAddress())).to.equal(POOL_TOKEN); // 800M = 80%!
+    expect(await dock.balanceOf(await bnbToken.getAddress(), bnbVaultAddr)).to.equal(RESERVE_TOKEN); // 200M = 20%!
+
+    // 1-Click Shielded Stealth Buy (swapBuyTo): trader pays BNB, tokens land directly in unlinked freshWallet1!
+    expect(await bnbToken.balanceOf(trader.address)).to.equal(0n);
+    expect(await bnbToken.balanceOf(freshWallet1.address)).to.equal(0n);
+    await bnbPool
+      .connect(trader)
+      .swapBuyTo(ethers.parseEther('0.2'), 1n, freshWallet1.address, { value: ethers.parseEther('0.2') });
+    expect(await bnbToken.balanceOf(trader.address)).to.equal(0n); // Main wallet holds 0 tokens!
+    expect(await bnbToken.balanceOf(freshWallet1.address)).to.be.gt(0n); // Stealth wallet received all tokens!
+
+    // B) 1-Click Instant Ondo Stock Pair (tTSLAon) Launch!
+    await tsla.connect(creator).claimFaucet();
+    await tsla.connect(trader).claimFaucet();
+    const targetTsla = ethers.parseEther('100');
+    const cfgTsla = {
+      name: 'Instant Tesla Bot',
+      symbol: 'ITSLB',
+      meta: '{"tagline":"1-click instant stock pair launch"}',
+      salt: ethers.id('poodfun-instant-tsla-v13'),
+      quoteToken: await tsla.getAddress(),
+      targetRaise: targetTsla,
+      saleDuration: 7 * 86400,
+      vestingDuration: 30 * 86400,
+      epochDuration: 86400,
+      vaultFactory: await vaultFactory.getAddress(),
+      platformTreasury: treasury.address,
+    };
+    await tsla.connect(creator).approve(await portal.getAddress(), targetTsla);
+    const notesTsla = [makeGhostNote(), makeGhostNote()];
+    await portal.connect(creator).instantLaunchCoin(
+      await launcherFactory.getAddress(),
+      encodeLaunchConfig(cfgTsla),
+      notesTsla.map((n) => n.commitment),
+      [ethers.parseEther('50'), ethers.parseEther('50')],
+      { value: saltFee }
+    );
+    const tslaLauncher = await ethers.getContractAt('PoodfunGhostLauncher', (await portal.getAllLaunchers())[1]);
+    expect(await tslaLauncher.launched()).to.equal(true);
+    const tslaPool = await ethers.getContractAt('PoodfunV2AmmPool', await tslaLauncher.pool());
+    const tslaToken = await ethers.getContractAt('PoodfunLaunchedToken', await tslaLauncher.token());
+
+    await tsla.connect(trader).approve(await tslaPool.getAddress(), ethers.parseEther('10'));
+    await tslaPool.connect(trader).swapBuyTo(ethers.parseEther('10'), 1n, freshWallet2.address);
+    expect(await tslaToken.balanceOf(trader.address)).to.equal(0n);
+    expect(await tslaToken.balanceOf(freshWallet2.address)).to.be.gt(0n);
   });
 });

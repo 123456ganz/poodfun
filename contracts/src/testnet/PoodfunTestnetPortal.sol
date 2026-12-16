@@ -135,6 +135,23 @@ contract PoodfunV2AmmPool is ReentrancyGuard {
     }
 
     function swapBuy(uint256 quoteIn, uint256 minTokensOut) external payable nonReentrant returns (uint256 tokensOut) {
+        return _swapBuy(quoteIn, minTokensOut, msg.sender);
+    }
+
+    /// @notice 1-click Shielded Stealth Buy: settles swap atomically and routes tokens directly to an unlinked
+    ///         ephemeral stealth address (`recipient`), breaking holder/wallet correlation on block explorers
+    ///         with zero manual registration or commit-reveal wait.
+    function swapBuyTo(uint256 quoteIn, uint256 minTokensOut, address recipient)
+        external
+        payable
+        nonReentrant
+        returns (uint256 tokensOut)
+    {
+        require(recipient != address(0), "ZERO_RECIPIENT");
+        return _swapBuy(quoteIn, minTokensOut, recipient);
+    }
+
+    function _swapBuy(uint256 quoteIn, uint256 minTokensOut, address recipient) internal returns (uint256 tokensOut) {
         if (quoteIn == 0) revert ZeroAmount();
         if (quoteToken == address(0)) {
             if (msg.value != quoteIn) revert InvalidValue();
@@ -157,7 +174,7 @@ contract PoodfunV2AmmPool is ReentrancyGuard {
         tradeCount += 1;
 
         _dispatchTax(taxQuote);
-        token.safeTransfer(msg.sender, tokensOut);
+        token.safeTransfer(recipient, tokensOut);
 
         emit PoolSwap(msg.sender, true, quoteIn, tokensOut, taxQuote, reserveToken, reserveQuote);
     }
@@ -218,6 +235,16 @@ contract PoodfunV2AmmPool is ReentrancyGuard {
     }
 }
 
+interface IPoodfunLauncherInstant {
+    function quoteToken() external view returns (address);
+    function targetRaise() external view returns (uint256);
+    function launched() external view returns (bool);
+    function token() external view returns (address);
+    function pool() external view returns (address);
+    function vault() external view returns (address);
+    function contributeShielded(bytes32[] calldata noteCommitments, uint256[] calldata trancheAmounts) external payable;
+}
+
 /// @title PoodfunTestnetPortal
 /// @notice Full Flap-compatible `IPortal` interactive BSC Testnet Hub executing the exact same
 ///         `PoodfunGhostLauncher` & `PoodfunGhostVault` contracts across Native BNB, USDT, USD1 & Tokenized Stocks.
@@ -275,6 +302,44 @@ contract PoodfunTestnetPortal is ReentrancyGuard {
         _launchers[launcher] = LauncherRecord({launcherFactory: launcherFactory});
         allLaunchers.push(launcher);
         emit FlapNewLauncherCreated(launcher, launcherFactory, msg.sender);
+    }
+
+    /// @notice 1-Click Instant Shielded Launch: deploys the Flap-compliant launcher, seeds 100% initial LP
+    ///         as uniform EIP-712 Ghost Bearer Notes, mints 1B supply (80% instant V2 Pool LP burned + 20% TokenDock),
+    ///         and opens live V2 trading in a SINGLE transaction!
+    function instantLaunchCoin(
+        address launcherFactory,
+        bytes calldata data,
+        bytes32[] calldata noteCommitments,
+        uint256[] calldata trancheAmounts
+    ) external payable returns (address launcher, address token, address pool, address vault) {
+        require(enabledLauncherFactory[launcherFactory], "FACTORY_NOT_ENABLED");
+        require(msg.value >= SALT_LOCK_FEE, "BAD_SALT_FEE");
+
+        launcher = ILauncherFactory(launcherFactory).newLauncher{value: SALT_LOCK_FEE}(msg.sender, data);
+        _launchers[launcher] = LauncherRecord({launcherFactory: launcherFactory});
+        allLaunchers.push(launcher);
+        emit FlapNewLauncherCreated(launcher, launcherFactory, msg.sender);
+
+        IPoodfunLauncherInstant l = IPoodfunLauncherInstant(launcher);
+        address qToken = l.quoteToken();
+        uint256 target = l.targetRaise();
+
+        if (qToken == address(0)) {
+            require(msg.value == SALT_LOCK_FEE + target, "NATIVE_LP_MISMATCH");
+            l.contributeShielded{value: target}(noteCommitments, trancheAmounts);
+        } else {
+            require(msg.value == SALT_LOCK_FEE, "UNEXPECTED_NATIVE");
+            uint256 qBefore = IERC20(qToken).balanceOf(address(this));
+            qToken.safeTransferFrom(msg.sender, address(this), target);
+            require(IERC20(qToken).balanceOf(address(this)) - qBefore == target, "QUOTE_PULL_MISMATCH");
+            qToken.safeApprove(launcher, target);
+            l.contributeShielded(noteCommitments, trancheAmounts);
+            require(IERC20(qToken).allowance(address(this), launcher) == 0, "ALLOWANCE_LEFTOVER");
+        }
+
+        require(l.launched(), "INSTANT_LAUNCH_INCOMPLETE");
+        return (launcher, l.token(), l.pool(), l.vault());
     }
 
     function getLauncher(address launcher) external view returns (LauncherRecord memory) {

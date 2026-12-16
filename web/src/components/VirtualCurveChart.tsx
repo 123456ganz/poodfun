@@ -79,7 +79,7 @@ export function VirtualCurveChart({
             Shielded Virtual AMM Curve · <span className="normal-case">x · y = k (α = 0.40)</span>
           </p>
           <h3 className="text-base font-semibold text-white mt-0.5">
-            750M Donor Allocation Curve vs PancakeSwap V2 Opening Price
+            100M Ghost LP Bonus Curve · Launches 800M (80%) Directly Into Public V2 Pool
           </h3>
         </div>
         <div className="flex items-center gap-3 text-[11px]">
@@ -135,7 +135,7 @@ export function VirtualCurveChart({
             opacity="0.85"
           />
           <text x={W - padR - 4} y={v2OpenY - 6} textAnchor="end" fill="#7dd3fc" fontSize="10" fontFamily="monospace">
-            V2 Opening Price (100% · 5× Base) — Final donor enters 6.7% below V2 open
+            Graduation Trigger (100% LP Seeded) — Opens 800M (80%) Burned-LP V2 Pool Immediately
           </text>
 
           {raisedFrac > 0 && <path d={buildAreaPath(0, raisedFrac)} fill={`url(#${fillGradId})`} />}
@@ -166,19 +166,19 @@ export function VirtualCurveChart({
 
       <div className="grid grid-cols-3 gap-3 mt-3 text-xs">
         <div className="rounded-2xl bg-slate-950/60 border border-slate-800/70 px-3.5 py-2.5">
-          <p className="text-[10px] uppercase tracking-wider text-slate-500">Earliest 10% Donor</p>
-          <p className="font-mono-num font-semibold text-emerald-300 mt-0.5">210M Tokens (21%)</p>
-          <p className="text-[10px] text-slate-400">~10.5× below V2 open</p>
+          <p className="text-[10px] uppercase tracking-wider text-slate-500">Earliest 10% Angel</p>
+          <p className="font-mono-num font-semibold text-emerald-300 mt-0.5">28M Tokens (2.8%)</p>
+          <p className="text-[10px] text-slate-400">Biggest share of 100M pool</p>
         </div>
         <div className="rounded-2xl bg-slate-950/60 border border-slate-800/70 px-3.5 py-2.5">
-          <p className="text-[10px] uppercase tracking-wider text-slate-500">Curve Avg Discount</p>
-          <p className="font-mono-num font-semibold text-white mt-0.5">3.75× Below V2</p>
-          <p className="text-[10px] text-slate-400">750M total curve pool</p>
+          <p className="text-[10px] uppercase tracking-wider text-slate-500">Cash LP Payback</p>
+          <p className="font-mono-num font-semibold text-white mt-0.5">1.5&times; Principal</p>
+          <p className="text-[10px] text-slate-400">60% Phase 1 tax + 10% bonus</p>
         </div>
         <div className="rounded-2xl bg-slate-950/60 border border-slate-800/70 px-3.5 py-2.5">
-          <p className="text-[10px] uppercase tracking-wider text-slate-500">Final Wei Price</p>
-          <p className="font-mono-num font-semibold text-sky-300 mt-0.5">93.3% of V2 Open</p>
-          <p className="text-[10px] text-slate-400">Zero underwater buyers</p>
+          <p className="text-[10px] uppercase tracking-wider text-slate-500">Public V2 Float</p>
+          <p className="font-mono-num font-semibold text-sky-300 mt-0.5">800M (80%)</p>
+          <p className="text-[10px] text-slate-400">Healthy holder launch</p>
         </div>
       </div>
     </div>

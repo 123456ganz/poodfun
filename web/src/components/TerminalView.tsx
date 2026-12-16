@@ -39,8 +39,10 @@ import {
 } from '@/lib/chain';
 import { AMM_POOL_ABI, ERC20_FAUCET_ABI, LAUNCHER_ABI, VAULT_ABI } from '@/lib/abis';
 import {
+  addStealthPosition,
   addStoredNotes,
   autoSliceDeposit,
+  createFreshStealthWallet,
   createGhostNoteKeypair,
   downloadNotesReceipt,
   previewCurveTokensLocal,
@@ -90,6 +92,8 @@ export function TerminalView({
   const [lastMintedNotes, setLastMintedNotes] = useState<StoredGhostNote[]>([]);
 
   const [swapSide, setSwapSide] = useState<'BUY' | 'SELL'>('BUY');
+  const [shieldedBuy, setShieldedBuy] = useState(true);
+  const [lastStealthAddr, setLastStealthAddr] = useState<Address | null>(null);
   const [swapInput, setSwapInput] = useState('');
   const [slippageBps, setSlippageBps] = useState<number>(100); // 1% default
   const [swapping, setSwapping] = useState(false);
@@ -109,6 +113,7 @@ export function TerminalView({
 
   useEffect(() => {
     setLastMintedNotes([]);
+    setLastStealthAddr(null);
     setSwapSide('BUY');
     setBottomTab('trades');
     setTradeSideFilter('ALL');
@@ -213,11 +218,9 @@ export function TerminalView({
   if (active.launched && parsedSwapIn > 0n && active.reserveQuote > 0n && active.reserveToken > 0n) {
     if (swapSide === 'BUY') {
       const netQ = (parsedSwapIn * 9600n) / 10000n;
-      const inWithFee = netQ * 997n;
-      estSwapOut = (inWithFee * active.reserveToken) / (active.reserveQuote * 1000n + inWithFee);
+      estSwapOut = (netQ * active.reserveToken) / (active.reserveQuote + netQ);
     } else {
-      const inWithFee = parsedSwapIn * 997n;
-      const grossQ = (inWithFee * active.reserveQuote) / (active.reserveToken * 1000n + inWithFee);
+      const grossQ = (parsedSwapIn * active.reserveQuote) / (active.reserveToken + parsedSwapIn);
       estSwapOut = (grossQ * 9600n) / 10000n;
     }
   }
@@ -372,7 +375,7 @@ export function TerminalView({
           ? `${active.symbol} Graduated to Live V2 AMM!`
           : `Committed ${newStored.length} Shielded Ghost Note(s)`,
         message: filledAll
-          ? `100% LP target reached! 1B supply minted (200M V2 Pool burned LP + 800M TokenDock) & ${newStored.length} stealth keys saved.`
+          ? `100% LP target reached! 1B supply minted (800M Public V2 Pool burned LP + 200M TokenDock) & ${newStored.length} stealth keys saved.`
           : `Auto-sliced ${formatExactDecimal(clampedDeposit)} ${active.quoteInfo.symbol} into ${newStored.length} uniform Ghost Bearer Notes. Back up your receipt below.`,
       });
       await onRefreshAll();
@@ -422,21 +425,56 @@ export function TerminalView({
             await waitForConfirmedReceipt(appHash);
           }
         }
-        const txHash = await safeWriteContract({
-          walletClient,
-          account: userAddr,
-          address: active.pool,
-          abi: AMM_POOL_ABI,
-          functionName: 'buy',
-          args: [parsedSwapIn, minOut],
-          value: isNative ? parsedSwapIn : 0n,
-        });
-        await waitForConfirmedReceipt(txHash);
-        onNotify({
-          tone: 'success',
-          title: `Bought $${active.symbol} on Live V2 Pool`,
-          message: `4% automatic tax routed live into PoodfunGhostVault (80% Vault · 15% Burn · 5% Flap).`,
-        });
+        if (shieldedBuy) {
+          // 1-Click Automatic Shielded Stealth Buy — zero manual registration, zero commit-reveal wait!
+          const fresh = createFreshStealthWallet();
+          const txHash = await safeWriteContract({
+            walletClient,
+            account: userAddr,
+            address: active.pool,
+            abi: AMM_POOL_ABI,
+            functionName: 'swapBuyTo',
+            args: [parsedSwapIn, minOut, fresh.address],
+            value: isNative ? parsedSwapIn : 0n,
+          });
+          await waitForConfirmedReceipt(txHash);
+          addStealthPosition({
+            id: `${active.token.toLowerCase()}:${fresh.address.toLowerCase()}`,
+            token: active.token,
+            tokenSymbol: active.symbol,
+            tokenName: active.name,
+            pool: active.pool,
+            quoteSymbol: active.quoteInfo.symbol,
+            stealthAddress: fresh.address,
+            stealthPrivateKey: fresh.privateKey,
+            boughtQuoteWei: parsedSwapIn.toString(),
+            txHash,
+            createdAt: Date.now(),
+          });
+          setLastStealthAddr(fresh.address);
+          onNotify({
+            tone: 'success',
+            title: `Shielded Buy Settled → Fresh Stealth Wallet`,
+            message: `$${active.symbol} delivered privately to ${shortAddr(fresh.address)} (unlinked from your main wallet). Saved automatically in Ghost Vault!`,
+          });
+        } else {
+          const txHash = await safeWriteContract({
+            walletClient,
+            account: userAddr,
+            address: active.pool,
+            abi: AMM_POOL_ABI,
+            functionName: 'swapBuy',
+            args: [parsedSwapIn, minOut],
+            value: isNative ? parsedSwapIn : 0n,
+          });
+          await waitForConfirmedReceipt(txHash);
+          setLastStealthAddr(null);
+          onNotify({
+            tone: 'success',
+            title: `Bought $${active.symbol} on Live V2 Pool`,
+            message: `4% automatic tax routed live into PoodfunGhostVault (80% Vault · 15% Burn · 5% Flap).`,
+          });
+        }
       } else {
         const allowance = (await publicClient.readContract({
           address: active.token,
@@ -460,7 +498,7 @@ export function TerminalView({
           account: userAddr,
           address: active.pool,
           abi: AMM_POOL_ABI,
-          functionName: 'sell',
+          functionName: 'swapSell',
           args: [parsedSwapIn, minOut],
         });
         await waitForConfirmedReceipt(txHash);
@@ -520,7 +558,7 @@ export function TerminalView({
     }
   }
 
-  const openPriceQuote = Number(formatEther(active.targetRaise)) / 200_000_000;
+  const openPriceQuote = Number(formatEther(active.targetRaise)) / 800_000_000;
   const spotQuote = active.launched ? Number(formatEther(active.spotPriceQuotePerToken)) : openPriceQuote;
   const spotUsd = spotQuote * active.quoteInfo.priceUsd;
   const openUsd = openPriceQuote * active.quoteInfo.priceUsd;
@@ -537,9 +575,9 @@ export function TerminalView({
   const isCreator = Boolean(account && account.toLowerCase() === active.creator.toLowerCase());
   const isPlatform = Boolean(account && account.toLowerCase() === active.platformTreasury.toLowerCase());
 
-  const simPoolTokensM = (200 * simPoolDepthPct) / 100;
+  const simPoolTokensM = (800 * simPoolDepthPct) / 100;
   const simPoodfunCapM = simPoolTokensM * 0.02;
-  const simNaiveDumpDrop = (1 - Math.pow(simPoolTokensM / (simPoolTokensM + 75), 2)) * 100;
+  const simNaiveDumpDrop = (1 - Math.pow(simPoolTokensM / (simPoolTokensM + 20), 2)) * 100;
   const simPoodfunMaxDrop = (1 - Math.pow(1 / 1.02, 2)) * 100;
 
   const buyCount = swaps.filter((s) => s.isBuy).length;
@@ -838,7 +876,7 @@ export function TerminalView({
                         ['trades', 'Trades', swaps.length],
                         ['guard', 'Liquidity Guard', '≤2%'],
                         ['vault', '2-Phase Vault', active.isPhase2AutoSunset ? 'P2' : 'P1'],
-                        ['dock', 'TokenDock', '800M'],
+                        ['dock', 'TokenDock', '200M'],
                         ['disclosure', 'Flap Spec', null],
                       ] as const
                     ).map(([k, lbl, badge]) => (
@@ -965,7 +1003,7 @@ export function TerminalView({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#52e3be]">
                         <Shield className="h-4 w-4" />
-                        All-800M TokenDock Liquidity Guard (&le;2.00% of Live Synced V2 Pool / 24h)
+                        All-200M TokenDock Liquidity Guard (&le;2.00% of Live Synced V2 Pool / 24h)
                       </span>
                       <span className="font-mono-num text-[11px] text-[#8391ae]">+25% Upper Clamp · Anti-Flash-Loan</span>
                     </div>
@@ -1139,14 +1177,14 @@ export function TerminalView({
                       <p className="font-mono-num text-base font-bold text-[#48dfa8] mt-1">
                         {fmtTokenWei(active.dockBalance, 2)} {active.symbol}
                       </p>
-                      <p className="text-[11px] text-[#8391ae] mt-0.5">All 800M guarded &le;2%/24h</p>
+                      <p className="text-[11px] text-[#8391ae] mt-0.5">All 200M guarded &le;2%/24h</p>
                     </div>
                     <div className="rounded-xl bg-[#0b101b] border border-[#27324a] p-3.5">
                       <p className="text-[10.5px] text-[#8391ae]">V2 Pool Reserve (Burned LP)</p>
                       <p className="font-mono-num text-base font-bold text-[#5cc8f5] mt-1">
                         {fmtTokenWei(active.reserveToken, 2)} {active.symbol}
                       </p>
-                      <p className="text-[11px] text-[#8391ae] mt-0.5">20% initial supply seeded</p>
+                      <p className="text-[11px] text-[#8391ae] mt-0.5">80% instant public float</p>
                     </div>
                     <div className="rounded-xl bg-[#0b101b] border border-[#27324a] p-3.5">
                       <p className="text-[10.5px] text-[#8391ae]">Vault Strategy Contract</p>
@@ -1501,10 +1539,48 @@ export function TerminalView({
                 </div>
               </div>
 
+              {/* 1-Click Automatic Shielded Stealth Buy Toggle (Zero Registration!) */}
+              {swapSide === 'BUY' && (
+                <button
+                  type="button"
+                  onClick={() => setShieldedBuy((v) => !v)}
+                  className={`w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                    shieldedBuy
+                      ? 'border-[#52e3be]/45 bg-[#52e3be]/10'
+                      : 'border-[#27324a] bg-[#0b101b] hover:border-[#3d4e70]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Shield className={`h-4 w-4 shrink-0 ${shieldedBuy ? 'text-[#52e3be]' : 'text-[#8391ae]'}`} />
+                    <div className="min-w-0">
+                      <p className="text-[12px] font-semibold text-[#f7f9ff] leading-tight">
+                        Shielded Stealth Buy
+                      </p>
+                      <p className="text-[10.5px] text-[#8391ae] truncate">
+                        {shieldedBuy
+                          ? 'Auto-routes tokens to fresh unlinked wallet (1 click)'
+                          : 'Standard buy directly to connected wallet'}
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`h-5 w-9 rounded-full p-0.5 transition-colors shrink-0 ${
+                      shieldedBuy ? 'bg-[#48dfa8]' : 'bg-[#27324a]'
+                    }`}
+                  >
+                    <span
+                      className={`block h-4 w-4 rounded-full bg-[#0b101b] transition-transform ${
+                        shieldedBuy ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </span>
+                </button>
+              )}
+
               {/* Route Flag */}
               <div className="flex items-center justify-between rounded-lg bg-[#192135] px-3 py-2 text-[11.5px] text-[#bcc6dc]">
-                <span>Routed to Flap V2 AMM</span>
-                <span className="font-mono-num text-[#52e3be] text-[11px]">LP Burned</span>
+                <span>{swapSide === 'BUY' && shieldedBuy ? 'Flap V2 · Stealth Delivery' : 'Routed to Flap V2 AMM'}</span>
+                <span className="font-mono-num text-[#52e3be] text-[11px]">80% Float · LP Burned</span>
               </div>
 
               {/* Solid Execution CTA */}
@@ -1518,13 +1594,37 @@ export function TerminalView({
                     : 'bg-gradient-to-r from-[#fb7185] to-[#f472b6] text-[#2c0712] hover:brightness-105 disabled:opacity-40'
                 }`}
               >
-                {swapping ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowDownUp className="h-4 w-4" />}
+                {swapping ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : swapSide === 'BUY' && shieldedBuy ? (
+                  <Shield className="h-4 w-4" />
+                ) : (
+                  <ArrowDownUp className="h-4 w-4" />
+                )}
                 {swapping
                   ? 'Executing V2 Swap…'
                   : swapSide === 'BUY'
-                    ? `Buy ${active.symbol}`
+                    ? shieldedBuy
+                      ? `Shielded Buy ${active.symbol}`
+                      : `Buy ${active.symbol}`
                     : `Sell ${active.symbol}`}
               </button>
+
+              {lastStealthAddr && swapSide === 'BUY' && (
+                <div className="rounded-xl border border-[#52e3be]/35 bg-[#52e3be]/10 p-3 flex items-center justify-between gap-2 text-[11px]">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-[#9af4d8]">Delivered to Stealth Wallet</p>
+                    <p className="font-mono-num text-[#bcc6dc] truncate">{shortAddr(lastStealthAddr, 8, 6)}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenVault}
+                    className="rounded-lg bg-[#48dfa8]/20 border border-[#48dfa8]/35 px-2.5 py-1.5 font-semibold text-[#9af4d8] hover:bg-[#48dfa8]/30 shrink-0"
+                  >
+                    Ghost Vault
+                  </button>
+                </div>
+              )}
 
               <p className="text-center text-[11px] text-[#8391ae]">
                 4.0% all-in-one tax included (80% Vault · 15% Burn · 5% Flap)

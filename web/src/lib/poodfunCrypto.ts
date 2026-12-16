@@ -2,11 +2,25 @@ import { encodeAbiParameters, isAddress, isHex, keccak256, parseEther, toHex, ty
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
 export const TOTAL_SUPPLY = parseEther('1000000000'); // 1B
-export const POOL_TOKEN = parseEther('200000000'); // 200M (20%)
-export const RESERVE_TOKEN = parseEther('800000000'); // 800M (80%)
-export const CURVE_DONOR_TOKENS = parseEther('750000000'); // 750M (75%)
-export const VIRTUAL_Y0 = parseEther('1050000000'); // 1.05B
-export const VIRTUAL_Y_END = parseEther('300000000'); // 300M
+export const POOL_TOKEN = parseEther('800000000'); // 800M (80% instant public float in V2 Pool, LP burned)
+export const RESERVE_TOKEN = parseEther('200000000'); // 200M (20% guarded in TokenDock)
+export const CURVE_DONOR_TOKENS = parseEther('100000000'); // 100M (10% Ghost LP Angels / Seeders)
+export const VIRTUAL_Y0 = parseEther('140000000'); // 140M
+export const VIRTUAL_Y_END = parseEther('40000000'); // 40M
+
+export interface StoredStealthPosition {
+  id: string;
+  token: Address;
+  tokenSymbol: string;
+  tokenName: string;
+  pool: Address;
+  quoteSymbol: string;
+  stealthAddress: Address;
+  stealthPrivateKey: Hex;
+  boughtQuoteWei: string;
+  txHash: Hex;
+  createdAt: number;
+}
 
 export interface StoredGhostNote {
   id: string; // `${launcher.toLowerCase()}:${noteId}`
@@ -28,6 +42,43 @@ export interface StoredGhostNote {
 }
 
 const STORAGE_KEY = 'poodfun_ghost_notes_v1';
+const STEALTH_POS_KEY = 'poodfun_stealth_positions_v1';
+
+export function loadStealthPositions(): StoredStealthPosition[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(STEALTH_POS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (p) =>
+        p &&
+        typeof p.id === 'string' &&
+        typeof p.token === 'string' &&
+        isAddress(p.token) &&
+        typeof p.stealthAddress === 'string' &&
+        isAddress(p.stealthAddress) &&
+        typeof p.stealthPrivateKey === 'string' &&
+        isHex(p.stealthPrivateKey)
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function addStealthPosition(pos: StoredStealthPosition): StoredStealthPosition[] {
+  const existing = loadStealthPositions();
+  const next = [pos, ...existing.filter((x) => x.id !== pos.id)].slice(0, 64);
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(STEALTH_POS_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+  return next;
+}
 
 export function randomBytes32(): Hex {
   if (typeof globalThis.crypto === 'undefined' || typeof globalThis.crypto.getRandomValues !== 'function') {

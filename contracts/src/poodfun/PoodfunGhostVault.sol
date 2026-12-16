@@ -805,7 +805,7 @@ contract PoodfunGhostVault is DirectLaunchVaultBase, Initializable, ReentrancyGu
 
     function description() public view override returns (string memory) {
         return string.concat(
-            "PoodfunGhostVault v1.2: ALL 800M reserved tokens in Flap TokenDockRouter (750M LP donors, 20M creator, 30M community) are strictly throttled <=2.00% of live synced V2 pool reserve per 24h epoch (pro-rata per-note anti-starvation + upper-clamped anti-flashloan). ",
+            "PoodfunGhostVault v1.3: 800M (80%) live public V2 pool (LP burned) + ALL 200M reserved tokens in Flap TokenDockRouter (100M Ghost LP angels, 20M creator, 80M community stealth rewards) strictly throttled <=2.00% of live synced V2 pool reserve per 24h epoch (pro-rata per-note anti-starvation + upper-clamped anti-flashloan). ",
             "4% trading tax (365d): 80% Vault + 20% Burn/Flap commission to platform ",
             Strings.toHexString(platformTreasury),
             ". Vault split Phase 1 (until 1.5x LP recoup = ",
@@ -884,7 +884,7 @@ contract PoodfunGhostVault is DirectLaunchVaultBase, Initializable, ReentrancyGu
         schema.methods[5].inputs[0] = FieldDescriptor("recipient", "address", "Recipient", 0);
 
         schema.methods[6].name = "claimCommunityPool";
-        schema.methods[6].description = "Community quote & guarded 30M claim";
+        schema.methods[6].description = "Community quote & guarded 80M claim";
         schema.methods[6].isWriteMethod = true;
         schema.methods[6].inputs = new FieldDescriptor[](1);
         schema.methods[6].inputs[0] = FieldDescriptor("distributor", "address", "Distributor", 0);

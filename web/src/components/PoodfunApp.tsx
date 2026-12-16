@@ -340,6 +340,7 @@ export function PoodfunApp() {
         {tab === 'create' && (
           <CreateLaunchView
             onAccountSynced={syncAccount}
+            onNotesUpdated={setNotes}
             onCreated={async (newLauncher) => {
               await refreshAll();
               if (newLauncher) setSelectedLauncher(newLauncher);

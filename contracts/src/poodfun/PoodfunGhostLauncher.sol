@@ -12,12 +12,12 @@ import {LaunchExtensionHelper} from "src/flap/LaunchExtensionHelper.sol";
 import {LauncherDescription} from "src/flap/LauncherHelper.sol";
 import {PoodfunGhostMath} from "./PoodfunGhostMath.sol";
 
-string constant POODFUN_TITLE_ZH = unicode"Poodfun 隐私流动曲线发射";
-string constant POODFUN_TITLE_EN = "Poodfun Shielded Curve Pool Launch";
+string constant POODFUN_TITLE_ZH = unicode"Poodfun 一键隐私瞬发池";
+string constant POODFUN_TITLE_EN = "Poodfun Instant Shielded Pool Launch";
 string constant POODFUN_SUMMARY_ZH =
-    unicode"固定10亿供应(20% V2池+80% TokenDock)。支持BNB/USDT/USD1及股票代币对，通过固定面额幽灵票据与虚拟曲线分配75%代币；全部8亿储备(含捐赠者/创建者/社区)均受<=2% V2池深度24小时防砸盘限额保护。4%交易税(365天)：80%入Vault(前1.5x阶段60%幽灵票据/35%创建者/5%平台；达标后自动转为45%创建者/50%社区池/5%平台)+20%销毁与Flap佣金。";
+    unicode"固定10亿供应(80%直接入V2池并永久销毁LP + 20%锁定TokenDock)。支持BNB/USDT/USD1及股票代币对，支持1键瞬发V2与幽灵票据隐私注资；全部2亿储备(1亿LP种子/2000万创建者/8000万社区隐私奖励)受<=2% V2池深度24小时防砸盘限额保护。4%交易税：80%入Vault(前1.5x阶段60%幽灵票据/35%创建者/5%平台；达标后自动转为45%创建者/50%社区池/5%平台)+20%销毁与Flap佣金。";
 string constant POODFUN_SUMMARY_EN =
-    "Fixed 1B supply (20% V2 Pool + 80% TokenDock). Supports BNB, USDT, USD1 & tokenized stock pairs. Auto-slices LP deposits into uniform Ghost Bearer Notes on a virtual curve; ALL 800M docked supply (750M donors, 20M creator, 30M community) is throttled by <=2% V2 pool-depth per 24h. All-in-one 4% tax (365d): 80% Vault (Phase 1 to 1.5x: 60% Angels / 35% Creator / 5% Platform; Phase 2 Auto-Sunset: 45% Creator / 50% Community / 5% Platform) + 20% Burn & Flap commission.";
+    "Fixed 1B supply (80% instant public float in V2 Pool with burned LP + 20% guarded in TokenDock). Supports BNB, USDT, USD1 & tokenized stock pairs. 1-click Instant V2 Launch or fast Ghost Seed via uniform EIP-712 Ghost Bearer Notes; ALL 200M docked supply (100M LP seeders, 20M creator, 80M community rewards) is throttled <=2% V2 pool-depth per 24h. Automatic 4% tax (365d): 80% Vault (Phase 1 to 1.5x: 60% Angels / 35% Creator / 5% Platform; Phase 2 Auto-Sunset: 45% Creator / 50% Community / 5% Platform) + 20% Burn & Flap commission.";
 
 /// @notice Payload for `Portal.newLauncher(factory, abi.encode(PoodfunLaunchConfig))`.
 struct PoodfunLaunchConfig {
@@ -117,7 +117,7 @@ contract PoodfunGhostLauncher is LauncherBase, Initializable, ReentrancyGuardUpg
     }
 
     function version() external pure returns (string memory) {
-        return "v1.2.0";
+        return "v1.3.0";
     }
 
     function initialize(address hub_, address creator_, PoodfunLaunchConfig calldata c)

@@ -3,6 +3,7 @@ import { bindings, defineConfig, defineWorker } from 'cf/config';
 export default defineConfig({
   worker: defineWorker({
     name: 'poodfun',
+    domains: ['poodfun.tiny-farm.xyz'],
     entrypoint: 'vinext/server/fetch-handler',
     compatibilityDate: '2026-12-10',
     compatibilityFlags: ['nodejs_compat'],
@@ -19,6 +20,7 @@ export default defineConfig({
         '/*',
         '!/_next/static/*',
         '!/*/_next/static/*',
+        '!/tokens/*',
         '!/poodfun-logo*.png',
         '!/favicon.png',
         '!/favicon.ico',

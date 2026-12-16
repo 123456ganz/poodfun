@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { decodeEventLog, isAddress, zeroAddress, type Address, type Hex } from 'viem';
 import {
+  BSCSCAN_BASE,
   CHAIN_ID,
   fmtTokenWei,
   getConnectedWalletClient,
@@ -27,18 +28,20 @@ import {
   waitForConfirmedReceipt,
   type LaunchSnapshot,
 } from '@/lib/chain';
-import { LAUNCHER_ABI, VAULT_ABI } from '@/lib/abis';
+import { ERC20_FAUCET_ABI, LAUNCHER_ABI, VAULT_ABI } from '@/lib/abis';
 import {
   addStoredNotes,
   createFreshStealthWallet,
   createGhostNoteKeypair,
   downloadNotesReceipt,
   isValidStoredGhostNote,
+  loadStealthPositions,
   loadStoredNotes,
   saveStoredNotes,
   signStealthClaimTicket,
   signStealthSplitTicket,
   type StoredGhostNote,
+  type StoredStealthPosition,
 } from '@/lib/poodfunCrypto';
 import { toUserNotice, type UserNotice } from '@/lib/friendlyErrors';
 
@@ -93,6 +96,42 @@ export function GhostVaultView({
 
   // Refund state
   const [refundingId, setRefundingId] = useState<string | null>(null);
+
+  // 1-Click Shielded Stealth Buy positions (unlinked ephemeral token wallets)
+  const [stealthPositions, setStealthPositions] = useState<StoredStealthPosition[]>([]);
+  const [stealthBalances, setStealthBalances] = useState<Record<string, bigint>>({});
+  const [revealedKeyId, setRevealedKeyId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const list = loadStealthPositions();
+    setStealthPositions(list);
+    if (list.length === 0) return;
+    let cancelled = false;
+    Promise.all(
+      list.map(async (p) => {
+        try {
+          const bal = (await publicClient.readContract({
+            address: p.token,
+            abi: ERC20_FAUCET_ABI,
+            functionName: 'balanceOf',
+            args: [p.stealthAddress],
+          })) as bigint;
+          return [p.id, bal] as const;
+        } catch {
+          return [p.id, 0n] as const;
+        }
+      })
+    ).then((pairs) => {
+      if (cancelled) return;
+      const map: Record<string, bigint> = {};
+      for (const [k, v] of pairs) map[k] = v;
+      setStealthBalances(map);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [launches]);
 
   useEffect(() => {
     setNowSec(Math.floor(Date.now() / 1000));
@@ -515,6 +554,102 @@ export function GhostVaultView({
 
   return (
     <div className="space-y-6">
+      {/* 1-Click Shielded Stealth Buy Positions (Zero Registration Private Holdings) */}
+      {stealthPositions.length > 0 && (
+        <div className="poodfun-card rounded-[20px] p-5 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-[#f7f9ff] inline-flex items-center gap-1.5">
+                <Shield className="h-4 w-4 text-[#52e3be]" />
+                Shielded Stealth Token Positions ({stealthPositions.length})
+              </h3>
+              <p className="text-[11px] text-[#8391ae] mt-0.5">
+                Tokens purchased via 1-Click Shielded Buy sit in fresh unlinked stealth addresses — invisible on your main wallet.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {stealthPositions.map((p) => {
+              const liveBal = stealthBalances[p.id] ?? 0n;
+              const isRevealed = revealedKeyId === p.id;
+              return (
+                <div
+                  key={p.id}
+                  className="rounded-xl border border-[#27324a] bg-[#0b101b] p-3.5 space-y-2.5 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-[#f7f9ff]">${p.tokenSymbol}</span>
+                      <span className="text-[11px] text-[#8391ae]">{p.tokenName}</span>
+                    </div>
+                    <span className="font-mono-num font-bold text-[#48dfa8]">
+                      {fmtTokenWei(liveBal, 2)} {p.tokenSymbol}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono-num text-[#bcc6dc]">
+                    <span className="truncate">Stealth: {shortAddr(p.stealthAddress, 10, 8)}</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(p.stealthAddress).catch(() => {});
+                          setCopiedId(`${p.id}-addr`);
+                          setTimeout(() => setCopiedId(null), 1500);
+                        }}
+                        className="rounded-md border border-[#27324a] bg-[#121827] px-2 py-0.5 text-[10px] hover:border-[#3d4e70]"
+                      >
+                        {copiedId === `${p.id}-addr` ? 'Copied' : 'Copy Addr'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRevealedKeyId(isRevealed ? null : p.id)}
+                        className="rounded-md border border-[#5cc8f5]/35 bg-[#5cc8f5]/10 px-2 py-0.5 text-[10px] text-[#5cc8f5]"
+                      >
+                        {isRevealed ? 'Hide Key' : 'Export Key'}
+                      </button>
+                      <a
+                        href={`${BSCSCAN_BASE}/address/${p.stealthAddress}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-[#8391ae] hover:text-[#f7f9ff]"
+                      >
+                        BscScan
+                      </a>
+                    </div>
+                  </div>
+
+                  {isRevealed && (
+                    <div className="rounded-lg border border-[#fbbf24]/30 bg-[#fbbf24]/10 p-2 space-y-1.5">
+                      <p className="text-[10px] text-[#ffefc2]">
+                        Import this private key into MetaMask/Rabby to control or transfer your stealth ${p.tokenSymbol}:
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <code className="text-[10px] font-mono-num text-[#f7f9ff] break-all flex-1">
+                          {p.stealthPrivateKey}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(p.stealthPrivateKey).catch(() => {});
+                            setCopiedId(`${p.id}-pk`);
+                            setTimeout(() => setCopiedId(null), 1500);
+                          }}
+                          className="rounded bg-[#fbbf24] text-[#1c1404] px-2 py-1 text-[10px] font-semibold shrink-0"
+                        >
+                          {copiedId === `${p.id}-pk` ? 'Copied!' : 'Copy PK'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <div className="poodfun-card rounded-3xl p-6 flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-400/10 border border-emerald-400/25 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300 mb-2">

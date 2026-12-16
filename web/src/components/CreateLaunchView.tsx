@@ -13,8 +13,9 @@ import {
   Sparkles,
   Twitter,
   X,
+  Zap,
 } from 'lucide-react';
-import { decodeEventLog, parseEther, type Address } from 'viem';
+import { decodeEventLog, parseEther, zeroAddress, type Address } from 'viem';
 import {
   DEPLOYED,
   QUOTE_TOKENS,
@@ -26,8 +27,15 @@ import {
   waitForConfirmedReceipt,
   type QuoteTokenInfo,
 } from '@/lib/chain';
-import { TESTNET_PORTAL_ABI } from '@/lib/abis';
-import { encodeLaunchConfigPayload, randomBytes32 } from '@/lib/poodfunCrypto';
+import { ERC20_FAUCET_ABI, LAUNCHER_ABI, TESTNET_PORTAL_ABI } from '@/lib/abis';
+import {
+  addStoredNotes,
+  autoSliceDeposit,
+  createGhostNoteKeypair,
+  encodeLaunchConfigPayload,
+  randomBytes32,
+  type StoredGhostNote,
+} from '@/lib/poodfunCrypto';
 import { toUserNotice, type UserNotice } from '@/lib/friendlyErrors';
 import { TokenAvatar } from './TokenAvatar';
 import { QuoteLogo } from './QuoteLogo';
@@ -99,12 +107,15 @@ async function compressImageToDataUri(file: File): Promise<string> {
 export function CreateLaunchView({
   onCreated,
   onAccountSynced,
+  onNotesUpdated,
   onNotify,
 }: {
   onCreated: (newLauncher?: Address) => Promise<void>;
   onAccountSynced: (acc: Address) => void;
+  onNotesUpdated?: (next: StoredGhostNote[]) => void;
   onNotify: (n: UserNotice) => void;
 }) {
+  const [launchMode, setLaunchMode] = useState<'instant' | 'seed'>('instant');
   const [name, setName] = useState('');
   const [symbol, setSymbol] = useState('');
   const [tagline, setTagline] = useState('');
@@ -263,35 +274,139 @@ export function CreateLaunchView({
         platformTreasury: DEPLOYED.deployer as Address,
       });
 
-      const hash = await safeWriteContract({
-        walletClient,
-        account,
-        address: portalAddr,
-        abi: TESTNET_PORTAL_ABI,
-        functionName: 'newLauncher',
-        args: [launcherFactoryAddr, payload],
-        value: saltFee,
-      });
-
-      const rcpt = await waitForConfirmedReceipt(hash);
       let newLauncher: Address | undefined;
-      for (const log of rcpt.logs) {
-        if (log.address.toLowerCase() !== portalAddr.toLowerCase()) continue;
-        try {
-          const dec = decodeEventLog({ abi: TESTNET_PORTAL_ABI, data: log.data, topics: log.topics });
-          if (dec.eventName === 'FlapNewLauncherCreated') {
-            newLauncher = dec.args.launcher;
-          }
-        } catch {
-          // ignore
-        }
-      }
+      let launchedVault: Address | undefined;
 
-      onNotify({
-        tone: 'success',
-        title: `${name.trim()} ($${symbol.trim().toUpperCase()}) Launched!`,
-        message: 'Your token card is now live on the Poodfun Launchpad board. Ghost Angels can fund LP immediately.',
-      });
+      if (launchMode === 'instant') {
+        // 1-Click Instant V2 Launch: auto-generates uniform EIP-712 Stealth Ghost Notes in background!
+        const slices = autoSliceDeposit(targetWei, targetWei);
+        const generated = slices.map((amt) => ({ amt, kp: createGhostNoteKeypair() }));
+        const isNative = selectedQuote.address.toLowerCase() === zeroAddress;
+
+        if (!isNative) {
+          const allowance = (await publicClient.readContract({
+            address: selectedQuote.address,
+            abi: ERC20_FAUCET_ABI,
+            functionName: 'allowance',
+            args: [account, portalAddr],
+          })) as bigint;
+          if (allowance < targetWei) {
+            onNotify({
+              tone: 'info',
+              title: `Approve ${selectedQuote.symbol}`,
+              message: `Approve ${targetRaiseInput} ${selectedQuote.symbol} once to launch straight into Live V2 Pool.`,
+            });
+            const appHash = await safeWriteContract({
+              walletClient,
+              account,
+              address: selectedQuote.address,
+              abi: ERC20_FAUCET_ABI,
+              functionName: 'approve',
+              args: [portalAddr, targetWei],
+            });
+            await waitForConfirmedReceipt(appHash);
+          }
+        }
+
+        const hash = await safeWriteContract({
+          walletClient,
+          account,
+          address: portalAddr,
+          abi: TESTNET_PORTAL_ABI,
+          functionName: 'instantLaunchCoin',
+          args: [
+            launcherFactoryAddr,
+            payload,
+            generated.map((g) => g.kp.commitment),
+            generated.map((g) => g.amt),
+          ],
+          value: isNative ? saltFee + targetWei : saltFee,
+        });
+
+        const rcpt = await waitForConfirmedReceipt(hash);
+        for (const log of rcpt.logs) {
+          if (log.address.toLowerCase() !== portalAddr.toLowerCase()) continue;
+          try {
+            const dec = decodeEventLog({ abi: TESTNET_PORTAL_ABI, data: log.data, topics: log.topics });
+            if (dec.eventName === 'FlapNewLauncherCreated') newLauncher = dec.args.launcher;
+            if (dec.eventName === 'FlapDirectLaunched') launchedVault = dec.args.vault;
+          } catch {
+            // ignore
+          }
+        }
+
+        // Automatically persist stealth LP Ghost Notes in Ghost Vault (zero manual setup!)
+        if (newLauncher) {
+          const exactOnChain = await Promise.all(
+            generated.map(async (g, idx) => {
+              try {
+                const [, qAmt, tAlloc] = await publicClient.readContract({
+                  address: newLauncher!,
+                  abi: LAUNCHER_ABI,
+                  functionName: 'getNote',
+                  args: [BigInt(idx)],
+                });
+                return { idx, qAmt, tAlloc };
+              } catch {
+                return { idx, qAmt: g.amt, tAlloc: 0n };
+              }
+            })
+          );
+          const newStored: StoredGhostNote[] = generated.map((g, idx) => ({
+            id: `${newLauncher!.toLowerCase()}:${idx}`,
+            noteId: idx,
+            launcher: newLauncher!,
+            vault: launchedVault,
+            tokenName: name.trim(),
+            tokenSymbol: symbol.trim().toUpperCase(),
+            quoteSymbol: selectedQuote.symbol,
+            quoteAmountWei: exactOnChain[idx].qAmt.toString(),
+            tokenAllocationWei: exactOnChain[idx].tAlloc.toString(),
+            commitment: g.kp.commitment,
+            salt: g.kp.salt,
+            signerPrivateKey: g.kp.signerPrivateKey,
+            signerAddress: g.kp.signerAddress,
+            createdAt: Date.now(),
+          }));
+          const { merged } = addStoredNotes(newStored);
+          onNotesUpdated?.(merged);
+        }
+
+        onNotify({
+          tone: 'success',
+          title: `${name.trim()} ($${symbol.trim().toUpperCase()}) is LIVE on V2!`,
+          message: `800M (80%) public V2 pool live with LP burned + ${generated.length} stealth LP Ghost Notes saved automatically in Ghost Vault.`,
+        });
+      } else {
+        const hash = await safeWriteContract({
+          walletClient,
+          account,
+          address: portalAddr,
+          abi: TESTNET_PORTAL_ABI,
+          functionName: 'newLauncher',
+          args: [launcherFactoryAddr, payload],
+          value: saltFee,
+        });
+
+        const rcpt = await waitForConfirmedReceipt(hash);
+        for (const log of rcpt.logs) {
+          if (log.address.toLowerCase() !== portalAddr.toLowerCase()) continue;
+          try {
+            const dec = decodeEventLog({ abi: TESTNET_PORTAL_ABI, data: log.data, topics: log.topics });
+            if (dec.eventName === 'FlapNewLauncherCreated') {
+              newLauncher = dec.args.launcher;
+            }
+          } catch {
+            // ignore
+          }
+        }
+
+        onNotify({
+          tone: 'success',
+          title: `${name.trim()} ($${symbol.trim().toUpperCase()}) Ghost Seed Opened!`,
+          message: 'Fast Ghost Seed LP pool is open on BSC Testnet. Graduates automatically to 80% V2 Pool at 100%.',
+        });
+      }
       setName('');
       setSymbol('');
       setTagline('');
@@ -308,7 +423,7 @@ export function CreateLaunchView({
 
   const targetFloat = Math.max(Number(targetRaiseInput) || 0, 0);
   const targetUsd = targetFloat * selectedQuote.priceUsd;
-  const v2OpenMcapUsd = targetUsd * 5;
+  const v2OpenMcapUsd = targetUsd * 1.25; // 800M (80%) goes directly into V2 Pool!
   const previewName = name.trim() || 'Quantum Mesh';
   const previewSymbol = (symbol.trim() || 'QMESH').toUpperCase();
   const previewTagline =
@@ -324,10 +439,58 @@ export function CreateLaunchView({
               All-in-One Flap Pool Launch · Zero Fee Sliders
             </div>
             <h2 className="text-xl font-bold text-white">Launch a New Coin on Poodfun</h2>
-            <p className="text-xs text-slate-400 mt-1">
-              1B fixed supply, shielded fixed-denomination LP notes, automatic 4% tax &amp; &le;2%/24h anti-dump vesting.
+            <p className="text-xs text-[#8391ae] mt-1">
+              80% instant public V2 float (LP burned), automatic background Stealth Privacy, 4% auto-sunset tax &amp;
+              &le;2%/24h anti-dump guard.
             </p>
           </div>
+        </div>
+
+        {/* Launch Mode Switch: Default 1-Click Instant V2 Launch vs Optional Ghost Seed */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => setLaunchMode('instant')}
+            className={`rounded-2xl border p-3.5 text-left transition-colors ${
+              launchMode === 'instant'
+                ? 'border-[#52e3be]/60 bg-[#52e3be]/12'
+                : 'border-[#27324a] bg-[#0b101b] hover:border-[#3d4e70]'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#f7f9ff]">
+                <Zap className="h-3.5 w-3.5 text-[#52e3be]" /> Instant V2 Launch
+              </span>
+              <span className="rounded-full bg-[#48dfa8]/20 px-2 py-0.5 text-[9.5px] font-semibold text-[#9af4d8]">
+                1-Click · Live Now
+              </span>
+            </div>
+            <p className="text-[11px] text-[#8391ae] mt-1">
+              Seed LP &amp; open 80% public V2 trading immediately in 1 tx — stealth LP notes auto-saved.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setLaunchMode('seed')}
+            className={`rounded-2xl border p-3.5 text-left transition-colors ${
+              launchMode === 'seed'
+                ? 'border-[#5cc8f5]/60 bg-[#5cc8f5]/12'
+                : 'border-[#27324a] bg-[#0b101b] hover:border-[#3d4e70]'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#f7f9ff]">
+                <Shield className="h-3.5 w-3.5 text-[#5cc8f5]" /> Fast Ghost Seed
+              </span>
+              <span className="rounded-full bg-[#5cc8f5]/15 px-2 py-0.5 text-[9.5px] font-semibold text-[#5cc8f5]">
+                Optional Co-LP
+              </span>
+            </div>
+            <p className="text-[11px] text-[#8391ae] mt-1">
+              Split initial LP with 2–10 private Ghost Angels; auto-graduates to 80% V2 Pool at 100%.
+            </p>
+          </button>
         </div>
 
         {/* Token Artwork Uploader + Presets (Pump.fun / Flap style) */}
@@ -638,12 +801,16 @@ export function CreateLaunchView({
           disabled={submitting || !isReady}
           className="poodfun-btn-primary w-full rounded-2xl py-3.5 text-sm inline-flex items-center justify-center gap-2"
         >
-          {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Rocket className="h-4 w-4" />}
+          {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : launchMode === 'instant' ? <Zap className="h-4 w-4" /> : <Rocket className="h-4 w-4" />}
           {!isReady
             ? 'Awaiting BSC Testnet Deployment'
             : submitting
-              ? 'Launching Coin on BSC Testnet…'
-              : 'Launch Coin (0.0001 tBNB Salt Lock)'}
+              ? launchMode === 'instant'
+                ? 'Launching Live V2 Pool…'
+                : 'Deploying Ghost Seed…'
+              : launchMode === 'instant'
+                ? `Instant Launch Live V2 (${targetRaiseInput || '0'} ${selectedQuote.symbol} LP + 0.0001 tBNB)`
+                : 'Open Fast Ghost Seed (0.0001 tBNB Salt Lock)'}
         </button>
       </form>
 
@@ -708,10 +875,10 @@ export function CreateLaunchView({
           <div className="space-y-2 text-xs">
             <p className="text-slate-400 font-medium">Fixed 1,000,000,000 Token Supply Allocation</p>
             {[
-              ['200M (20%)', 'PancakeSwap V2 Liquidity Pool (LP burned)', 'text-sky-300'],
-              ['750M (75%)', 'Shielded Virtual Curve LP Donors (TokenDock)', 'text-emerald-300'],
-              ['20M (2%)', 'Creator Linear Vesting (TokenDock)', 'text-slate-200'],
-              ['30M (3%)', 'Community & Holder Rewards (TokenDock)', 'text-slate-200'],
+              ['800M (80%)', 'PancakeSwap V2 Public Pool (LP burned immediately)', 'text-[#48dfa8]'],
+              ['100M (10%)', 'Ghost LP Seeders (EIP-712 Stealth Notes · Guarded)', 'text-[#5cc8f5]'],
+              ['80M (8%)', 'Community & Stealth Holder Rewards (Guarded)', 'text-[#f7f9ff]'],
+              ['20M (2%)', 'Creator Linear Vesting (TokenDock · Guarded)', 'text-[#bcc6dc]'],
             ].map(([amt, desc, cls]) => (
               <div
                 key={amt}
@@ -739,11 +906,11 @@ export function CreateLaunchView({
             </div>
           </div>
 
-          <ul className="pt-1 space-y-1.5 text-[11px] text-slate-300">
+          <ul className="pt-1 space-y-1.5 text-[11px] text-[#bcc6dc]">
             {[
-              'Auto-slices variable deposits into uniform 5% Ghost Bearer Notes',
-              'ALL 800M TokenDock tokens throttled <= 2.00%/24h of synced V2 pool depth',
-              'Per-note pro-rata quota + EIP-712 Stealth Claims & splitNote()',
+              '80% supply immediately tradable in public V2 Pool (healthy holder distribution)',
+              'Zero-friction 1-click Shielded Stealth Buy + background EIP-712 LP Ghost Notes',
+              'ALL 200M TokenDock supply strictly capped <= 2.00%/24h of live V2 pool depth',
             ].map((pt) => (
               <li key={pt} className="flex items-start gap-2">
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0 mt-0.5" />

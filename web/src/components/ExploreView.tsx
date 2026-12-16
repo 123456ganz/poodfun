@@ -43,7 +43,8 @@ function getLaunchMcapUsd(l: LaunchSnapshot): number {
   if (l.launched && l.spotPriceQuotePerToken > 0n) {
     return Number(formatEther(l.spotPriceQuotePerToken)) * l.quoteInfo.priceUsd * 1_000_000_000;
   }
-  return Number(formatEther(l.targetRaise)) * l.quoteInfo.priceUsd * 5;
+  // 800M (80%) goes directly into V2 Pool -> Open FDV = targetRaiseUsd / 0.8 = 1.25x targetRaiseUsd
+  return Number(formatEther(l.targetRaise)) * l.quoteInfo.priceUsd * 1.25;
 }
 
 function getSpotPriceUsd(l: LaunchSnapshot): number {
@@ -52,7 +53,7 @@ function getSpotPriceUsd(l: LaunchSnapshot): number {
   }
   const target = Number(formatEther(l.targetRaise));
   if (target <= 0) return 0;
-  return (target / 200_000_000) * l.quoteInfo.priceUsd;
+  return (target / 800_000_000) * l.quoteInfo.priceUsd;
 }
 
 function getFillPct(l: LaunchSnapshot): number {
@@ -69,7 +70,7 @@ function getFillPct(l: LaunchSnapshot): number {
 function MiniSparkline({ launch }: { launch: LaunchSnapshot }) {
   const uid = useId().replace(/:/g, '');
   const fill = getFillPct(launch) / 100;
-  const openPrice = Math.max(Number(formatEther(launch.targetRaise)) / 200_000_000, 1e-12);
+  const openPrice = Math.max(Number(formatEther(launch.targetRaise)) / 800_000_000, 1e-12);
   const spotPrice = launch.launched ? Math.max(Number(formatEther(launch.spotPriceQuotePerToken)), 1e-12) : openPrice;
   const isUp = !launch.launched || spotPrice >= openPrice;
   const stroke = isUp ? '#34d399' : '#fb7185';
@@ -277,8 +278,9 @@ export function ExploreView({
               </span>
             </div>
             <p className="text-[13px] text-[#bcc6dc] leading-relaxed">
-              Launch 1B-supply coins paired against native BNB, stablecoins &amp; real Ondo tokenized stocks — with
-              uniform Ghost Notes and a hard &le;2.00%/24h V2 pool-depth anti-dump guard.
+              1-click instant launches with <span className="text-[#f7f9ff] font-medium">80% public V2 float (LP burned)</span>,
+              zero-friction <span className="text-[#9af4d8] font-medium">Shielded Stealth Buy</span>, and official BNB,
+              stablecoin &amp; Ondo Stock pairs guarded at &le;2.00%/24h.
             </p>
 
             {/* Supported Multi-Pair Real Official Logos Row */}
@@ -644,7 +646,7 @@ export function ExploreView({
                           </span>
                         ) : (
                           <span className="text-[#38bdf8]">
-                            3.75× avg discount <span className="text-[#7e869f] font-normal">vs V2 open</span>
+                            1.5&times; cash payback <span className="text-[#7e869f] font-normal">+ 10% curve bonus</span>
                           </span>
                         )}
                       </p>

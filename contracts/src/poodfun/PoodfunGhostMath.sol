@@ -6,15 +6,17 @@ pragma solidity ^0.8.26;
 ///         and Liquidity-Guarded Dynamic Vesting (<= 2.00% V2 Pool Depth Ceiling per 24h epoch).
 library PoodfunGhostMath {
     uint256 internal constant TOTAL_SUPPLY = 1_000_000_000 ether;
-    uint256 internal constant POOL_TOKEN = 200_000_000 ether;
-    uint256 internal constant RESERVE_TOKEN = 800_000_000 ether;
+    uint256 internal constant POOL_TOKEN = 800_000_000 ether; // 80% instant public float in PancakeSwap V2 Pool (LP burned)
+    uint256 internal constant RESERVE_TOKEN = 200_000_000 ether; // 20% guarded in Flap TokenDockRouter
 
-    uint256 internal constant CURVE_DONOR_TOKENS = 750_000_000 ether;
-    uint256 internal constant CREATOR_TOKENS = 20_000_000 ether;
-    uint256 internal constant COMMUNITY_TOKENS = 30_000_000 ether;
+    uint256 internal constant CURVE_DONOR_TOKENS = 100_000_000 ether; // 10% Ghost LP Seeders / Angels (EIP-712 stealth notes)
+    uint256 internal constant CREATOR_TOKENS = 20_000_000 ether; // 2% Creator linear vesting (guarded)
+    uint256 internal constant COMMUNITY_TOKENS = 80_000_000 ether; // 8% Community & Stealth Holder Rewards (guarded)
 
-    uint256 internal constant VIRTUAL_Y0 = 1_050_000_000 ether;
-    uint256 internal constant VIRTUAL_Y_END = 300_000_000 ether;
+    // Exact alpha = 0.40 virtual AMM curve scaled 1:1 to 100M LP seeder bonus tokens:
+    // y(0) = 140M, y(target) = 40M -> y(0) - y(target) = 100M exact conservation.
+    uint256 internal constant VIRTUAL_Y0 = 140_000_000 ether;
+    uint256 internal constant VIRTUAL_Y_END = 40_000_000 ether;
 
     uint256 internal constant BPS = 10_000;
     uint256 internal constant MAX_DAILY_POOL_DEPTH_BPS = 200; // 2.00% of live synced V2 pool reserve per 24h across ALL 800M TokenDock supply

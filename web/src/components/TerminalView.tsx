@@ -27,6 +27,7 @@ import {
   fmtCompact,
   fmtTokenWei,
   formatExactDecimal,
+  formatUsdPrice,
   getConnectedWalletClient,
   isDeployedAddress,
   publicClient,
@@ -672,6 +673,10 @@ export function TerminalView({
         <div className="flex flex-wrap items-center gap-4 text-xs">
           {active.launched ? (
             <>
+              <div>
+                <p className="text-[10px] uppercase text-slate-500">Price (USD)</p>
+                <p className="font-mono-num text-base font-bold text-white">{formatUsdPrice(spotUsd)}</p>
+              </div>
               <div>
                 <p className="text-[10px] uppercase text-slate-500">Live FDV</p>
                 <p className="font-mono-num text-base font-bold text-emerald-300">${fmtCompact(mcapUsd, 2)}</p>

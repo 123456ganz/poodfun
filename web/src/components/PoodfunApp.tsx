@@ -160,22 +160,25 @@ export function PoodfunApp() {
     }
   }
 
-  function handleSelectLaunch(launcherAddr: string) {
-    setSelectedLauncher(launcherAddr);
-    setTab('terminal');
+  function switchTab(next: TabKey) {
+    setTab(next);
+    if (typeof window !== 'undefined' && window.scrollY > 0) {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
   }
 
-  useEffect(() => {
-    window.scrollTo({ top: 0, behavior: 'auto' });
-  }, [tab]);
+  function handleSelectLaunch(launcherAddr: string) {
+    setSelectedLauncher(launcherAddr);
+    switchTab('terminal');
+  }
 
   return (
     <div className="min-h-screen flex flex-col">
-      <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[#050912]/82 backdrop-blur-xl">
+      <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[#050912]/92 backdrop-blur-md">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
           <button
             type="button"
-            onClick={() => setTab('explore')}
+            onClick={() => switchTab('explore')}
             className="flex items-center gap-2.5 text-left group shrink-0"
           >
             <img
@@ -189,7 +192,10 @@ export function PoodfunApp() {
             </div>
           </button>
 
-          <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-1 rounded-2xl border border-slate-800/90 bg-slate-950/75 p-1">
+          <nav
+            aria-label="Primary navigation"
+            className="hidden md:flex items-center gap-1 rounded-2xl border border-slate-800/90 bg-slate-950/75 p-1 shrink-0"
+          >
             {NAV_ITEMS.map((item) => {
               const active = tab === item.key;
               return (
@@ -197,8 +203,8 @@ export function PoodfunApp() {
                   key={item.key}
                   type="button"
                   aria-current={active ? 'page' : undefined}
-                  onClick={() => setTab(item.key)}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium transition ${
+                  onClick={() => switchTab(item.key)}
+                  className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl px-3.5 py-2 text-xs font-medium transition-colors duration-150 ${
                     active
                       ? 'bg-emerald-400/15 text-emerald-200 border border-emerald-400/30'
                       : 'text-slate-400 hover:text-white border border-transparent'
@@ -259,8 +265,8 @@ export function PoodfunApp() {
                 key={item.key}
                 type="button"
                 aria-current={active ? 'page' : undefined}
-                onClick={() => setTab(item.key)}
-                className={`shrink-0 inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium border transition ${
+                onClick={() => switchTab(item.key)}
+                className={`shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium border transition-colors duration-150 ${
                   active
                     ? 'bg-emerald-400/15 text-emerald-200 border-emerald-400/30'
                     : 'text-slate-400 border-slate-800/70 bg-slate-950/60'

@@ -13,14 +13,7 @@ import {
   type UTCTimestamp,
 } from 'lightweight-charts';
 import { formatEther } from 'viem';
-import type { SwapLogItem } from '@/lib/chain';
-
-function formatSubCentPrice(p: number): string {
-  if (!Number.isFinite(p) || p <= 0) return '$0';
-  if (p >= 1) return `$${p.toFixed(4)}`;
-  if (p >= 0.001) return `$${p.toFixed(6)}`;
-  return `$${p.toExponential(2)}`;
-}
+import { formatUsdPrice, type SwapLogItem } from '@/lib/chain';
 
 export function OhlcChart({
   swaps,
@@ -66,6 +59,7 @@ export function OhlcChart({
       },
       rightPriceScale: {
         borderColor: 'rgba(148, 163, 184, 0.14)',
+        minimumWidth: 90,
       },
       timeScale: {
         borderColor: 'rgba(148, 163, 184, 0.14)',
@@ -88,13 +82,15 @@ export function OhlcChart({
       priceFormat: {
         type: 'custom',
         minMove: 1e-12,
-        formatter: (price: number) => formatSubCentPrice(price),
+        formatter: (price: number) => formatUsdPrice(price),
       },
     });
 
     const volSeries = chart.addSeries(HistogramSeries, {
       priceFormat: { type: 'volume' },
       priceScaleId: '',
+      priceLineVisible: false,
+      lastValueVisible: false,
     });
     volSeries.priceScale().applyOptions({
       scaleMargins: { top: 0.8, bottom: 0 },

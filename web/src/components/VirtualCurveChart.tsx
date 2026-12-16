@@ -2,6 +2,7 @@
 
 import { useId } from 'react';
 import { formatEther } from 'viem';
+import { formatSubDecimal } from '@/lib/chain';
 
 export function VirtualCurveChart({
   raised,
@@ -65,7 +66,7 @@ export function VirtualCurveChart({
 
   const formatTick = (val: number) => {
     if (val === 0) return '0';
-    if (val < 0.001) return val.toPrecision(2);
+    if (val < 0.001) return formatSubDecimal(val, 3);
     if (val < 1) return val.toLocaleString('en-US', { maximumFractionDigits: 4 });
     return val.toLocaleString('en-US', { maximumFractionDigits: 1 });
   };

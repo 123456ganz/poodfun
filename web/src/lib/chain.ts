@@ -711,6 +711,49 @@ export function shortAddr(addr: string, head = 6, tail = 4): string {
   return `${addr.slice(0, head)}…${addr.slice(-tail)}`;
 }
 
+const SUBSCRIPT_DIGITS = ['₀', '₁', '₂', '₃', '₄', '₅', '₆', '₇', '₈', '₉'];
+
+function toSubscript(n: number): string {
+  return String(n)
+    .split('')
+    .map((ch) => SUBSCRIPT_DIGITS[Number(ch)] ?? ch)
+    .join('');
+}
+
+/**
+ * Formats tiny positive numbers cleanly like DexScreener / Pump.fun (never scientific e-4 notation):
+ *   0.000412     -> "0.000412"
+ *   0.0000125    -> "0.0₄125"
+ *   0.0000000105 -> "0.0₇105"
+ */
+export function formatSubDecimal(abs: number, sigDigits = 4): string {
+  if (!Number.isFinite(abs) || abs <= 0) return '0';
+  if (abs >= 0.0001) {
+    return abs.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
+  }
+  const fixed = abs.toFixed(18);
+  const frac = fixed.split('.')[1] || '';
+  let zeros = 0;
+  while (zeros < frac.length && frac[zeros] === '0') zeros++;
+  const rest = frac.slice(zeros, zeros + sigDigits).replace(/0+$/, '') || '0';
+  if (zeros <= 3) {
+    return `0.${'0'.repeat(zeros)}${rest}`;
+  }
+  return `0.0${toSubscript(zeros)}${rest}`;
+}
+
+/**
+ * DexScreener / Pump.fun USD price formatter — always prefixed with $, never uses scientific notation.
+ */
+export function formatUsdPrice(p: number): string {
+  if (!Number.isFinite(p) || p <= 0) return '$0.00';
+  if (p >= 1000) return `$${p.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+  if (p >= 1) return `$${p.toFixed(4)}`;
+  if (p >= 0.01) return `$${p.toFixed(5)}`;
+  if (p >= 0.0001) return `$${p.toFixed(6)}`;
+  return `$${formatSubDecimal(p, 4)}`;
+}
+
 export function fmtCompact(val: number, decimals = 2): string {
   if (!Number.isFinite(val)) return '0';
   const sign = val < 0 ? '-' : '';
@@ -718,7 +761,7 @@ export function fmtCompact(val: number, decimals = 2): string {
   if (abs >= 1_000_000_000) return `${sign}${(abs / 1_000_000_000).toFixed(decimals)}B`;
   if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(decimals)}M`;
   if (abs >= 1_000) return `${sign}${(abs / 1_000).toFixed(decimals)}K`;
-  if (abs > 0 && abs < 0.0001) return `${sign}${abs.toExponential(2)}`;
+  if (abs > 0 && abs < 0.0001) return `${sign}${formatSubDecimal(abs, 4)}`;
   return `${sign}${abs.toLocaleString('en-US', { maximumFractionDigits: abs < 1 ? 6 : decimals })}`;
 }
 

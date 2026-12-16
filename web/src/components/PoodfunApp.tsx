@@ -184,9 +184,9 @@ export function PoodfunApp() {
               <img
                 src="/poodfun-logo-192.png"
                 alt="Poodfun"
-                className="h-9 w-9 object-contain drop-shadow-[0_2px_10px_rgba(82,227,190,0.28)] transition-transform group-hover:scale-105"
+                className="h-8 w-8 sm:h-9 sm:w-9 object-contain drop-shadow-[0_2px_10px_rgba(82,227,190,0.28)] transition-transform group-hover:scale-105"
               />
-              <span className="text-[19px] font-semibold tracking-[-0.04em] text-[#f5f7ff] leading-none">
+              <span className="text-[17px] sm:text-[19px] font-semibold tracking-[-0.04em] text-[#f5f7ff] leading-none">
                 poodfun
               </span>
             </button>
@@ -219,11 +219,12 @@ export function PoodfunApp() {
             </nav>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setFaucetOpen(true)}
-              className="inline-flex items-center gap-1.5 h-9 rounded-full border border-[#252a3b] bg-[#10131d] px-3 text-xs font-medium text-[#b9c0d4] hover:border-[#3b435c] hover:text-[#f5f7ff] transition-colors"
+              aria-label="Testnet Faucet"
+              className="inline-flex items-center gap-1.5 h-9 rounded-full border border-[#252a3b] bg-[#10131d] px-2.5 sm:px-3 text-xs font-medium text-[#b9c0d4] hover:border-[#3b435c] hover:text-[#f5f7ff] transition-colors"
             >
               <Coins className="h-3.5 w-3.5 text-[#38bdf8]" />
               <span className="hidden sm:inline">Faucet</span>
@@ -232,7 +233,7 @@ export function PoodfunApp() {
             <button
               type="button"
               onClick={() => switchTab('create')}
-              className={`inline-flex items-center gap-1.5 h-9 rounded-full border px-3.5 text-[13px] font-medium whitespace-nowrap transition-colors ${
+              className={`inline-flex items-center gap-1 h-9 rounded-full border px-3 sm:px-3.5 text-[12.5px] sm:text-[13px] font-medium whitespace-nowrap transition-colors ${
                 tab === 'create'
                   ? 'border-[#34d399]/50 bg-[#34d399]/14 text-[#6ee7b7]'
                   : 'border-[#2f364c] bg-white/[0.04] text-[#f5f7ff] hover:bg-white/[0.08] hover:border-[#444e6b]'
@@ -255,7 +256,7 @@ export function PoodfunApp() {
             <button
               type="button"
               onClick={handleConnect}
-              className={`inline-flex items-center gap-2 h-9 rounded-full px-4 text-[13px] whitespace-nowrap transition ${
+              className={`inline-flex items-center gap-1.5 h-9 rounded-full px-3 sm:px-4 text-[12.5px] sm:text-[13px] whitespace-nowrap transition ${
                 account
                   ? 'border border-[#34d399]/40 bg-[#34d399]/12 text-[#6ee7b7] font-mono-num font-medium'
                   : 'poodfun-pearl-btn'

@@ -309,35 +309,35 @@ export function ExploreView({
         </div>
 
         {/* Right: Vertical-divider HUD Telemetry + Action Buttons */}
-        <div className="flex flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-end justify-between gap-4 shrink-0">
-          <div className="flex items-center divide-x divide-[#252a3b]">
-            <div className="pr-5">
-              <p className="text-[11px] text-[#7e869f]">Markets</p>
-              <p className="text-[20px] font-semibold tabular-nums tracking-[-0.03em] text-[#f5f7ff]">
+        <div className="flex flex-col sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end justify-between gap-4 shrink-0">
+          <div className="grid grid-cols-2 sm:flex sm:items-center sm:divide-x sm:divide-[#27324a] gap-3 sm:gap-0">
+            <div className="rounded-xl bg-[#0b101b]/70 border border-[#27324a] px-3 py-2 sm:rounded-none sm:bg-transparent sm:border-0 sm:p-0 sm:pr-5">
+              <p className="text-[11px] text-[#8391ae]">Markets</p>
+              <p className="text-[18px] sm:text-[20px] font-semibold tabular-nums tracking-[-0.03em] text-[#f7f9ff]">
                 {launches.length}
               </p>
             </div>
-            <div className="px-5">
-              <p className="text-[11px] text-[#7e869f]">Liquidity</p>
-              <p className="text-[20px] font-semibold tabular-nums tracking-[-0.03em] text-[#f5f7ff]">
+            <div className="rounded-xl bg-[#0b101b]/70 border border-[#27324a] px-3 py-2 sm:rounded-none sm:bg-transparent sm:border-0 sm:p-0 sm:px-5">
+              <p className="text-[11px] text-[#8391ae]">Liquidity</p>
+              <p className="text-[18px] sm:text-[20px] font-semibold tabular-nums tracking-[-0.03em] text-[#f7f9ff]">
                 ${fmtCompact(totalTvlUsd, 1)}
               </p>
             </div>
-            <div className="px-5">
-              <p className="text-[11px] text-[#7e869f]">Graduated</p>
-              <p className="text-[20px] font-semibold tabular-nums tracking-[-0.03em] text-[#34d399]">
+            <div className="rounded-xl bg-[#0b101b]/70 border border-[#27324a] px-3 py-2 sm:rounded-none sm:bg-transparent sm:border-0 sm:p-0 sm:px-5">
+              <p className="text-[11px] text-[#8391ae]">Graduated</p>
+              <p className="text-[18px] sm:text-[20px] font-semibold tabular-nums tracking-[-0.03em] text-[#48dfa8]">
                 {liveCount}
               </p>
             </div>
-            <div className="pl-5">
-              <p className="text-[11px] text-[#7e869f]">Ghost Notes</p>
-              <p className="text-[20px] font-semibold tabular-nums tracking-[-0.03em] text-[#38bdf8]">
+            <div className="rounded-xl bg-[#0b101b]/70 border border-[#27324a] px-3 py-2 sm:rounded-none sm:bg-transparent sm:border-0 sm:p-0 sm:pl-5">
+              <p className="text-[11px] text-[#8391ae]">Ghost Notes</p>
+              <p className="text-[18px] sm:text-[20px] font-semibold tabular-nums tracking-[-0.03em] text-[#5cc8f5]">
                 {totalNotes}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={onOpenFaucet}

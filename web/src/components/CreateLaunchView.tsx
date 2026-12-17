@@ -4,6 +4,7 @@ import { useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
+  Clock,
   ImagePlus,
   Loader2,
   Shield,
@@ -43,12 +44,25 @@ import { TelegramBrandIcon, WebsiteIcon, XBrandIcon } from './SocialIcons';
 
 const PAIR_PRESETS: Record<string, string[]> = {
   tBNB: ['0.002', '0.005', '0.01'],
-  tUSDT: ['2000', '5000', '10000'],
-  tUSD1: ['2000', '5000', '10000'],
-  tTSLAon: ['50', '100', '200'],
-  tNVDAon: ['100', '200', '400'],
-  tAAPLon: ['50', '100', '200'],
+  tUSDT: ['100', '500', '2000'],
+  tUSD1: ['100', '500', '2000'],
+  tTSLAon: ['2', '10', '50'],
+  tNVDAon: ['5', '20', '100'],
+  tAAPLon: ['2', '10', '50'],
 };
+
+const MIN_VESTING_DAYS = 7;
+const MAX_VESTING_DAYS = 365;
+
+type VestingPreset = '7d' | '14d' | '30d' | '90d' | 'custom';
+
+const VESTING_PRESETS: Array<{ id: VestingPreset; label: string; sub: string; days?: number }> = [
+  { id: '7d', label: '7d Standard', sub: 'Min · Fastest', days: 7 },
+  { id: '14d', label: '14d Growth', sub: '~3.57M/day', days: 14 },
+  { id: '30d', label: '30d Long-Term', sub: '~1.67M/day', days: 30 },
+  { id: '90d', label: '90d Diamond', sub: '~556K/day', days: 90 },
+  { id: 'custom', label: 'Custom', sub: '≥ 7 days' },
+];
 
 const ARTWORK_PRESETS = [
   { label: 'Puffer', url: '/tokens/poodg.png' },
@@ -128,7 +142,9 @@ export function CreateLaunchView({
   const [showSocials, setShowSocials] = useState(false);
   const [selectedQuote, setSelectedQuote] = useState<QuoteTokenInfo>(DEFAULT_QUOTE);
   const [targetRaiseInput, setTargetRaiseInput] = useState('0.005');
-  const [vestingMode, setVestingMode] = useState<'30d' | '1h'>('30d');
+  const [vestingMode, setVestingMode] = useState<VestingPreset>('7d');
+  const [customVestingDays, setCustomVestingDays] = useState('21');
+  const [creatorNoteCount, setCreatorNoteCount] = useState<1 | 4 | 10>(1);
   const [submitting, setSubmitting] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -263,6 +279,32 @@ export function CreateLaunchView({
         return;
       }
 
+      const parsedCustomDays = Number(customVestingDays.trim());
+      const resolvedVestingDays =
+        vestingMode === '7d'
+          ? 7
+          : vestingMode === '14d'
+            ? 14
+            : vestingMode === '30d'
+              ? 30
+              : vestingMode === '90d'
+                ? 90
+                : parsedCustomDays;
+
+      if (
+        !Number.isInteger(resolvedVestingDays) ||
+        resolvedVestingDays < MIN_VESTING_DAYS ||
+        resolvedVestingDays > MAX_VESTING_DAYS
+      ) {
+        onNotify({
+          tone: 'warning',
+          title: `Vesting duration must be ${MIN_VESTING_DAYS}–${MAX_VESTING_DAYS} days`,
+          message: `Minimum vesting horizon is ${MIN_VESTING_DAYS} days to protect traders from sudden unlocks.`,
+        });
+        setSubmitting(false);
+        return;
+      }
+
       const payload = encodeLaunchConfigPayload({
         name: name.trim(),
         symbol: symbol.trim().toUpperCase(),
@@ -271,8 +313,8 @@ export function CreateLaunchView({
         quoteToken: selectedQuote.address,
         targetRaise: targetWei,
         saleDuration: BigInt(7 * 86400),
-        vestingDuration: BigInt(vestingMode === '30d' ? 30 * 86400 : 3600),
-        epochDuration: BigInt(vestingMode === '30d' ? 86400 : 300),
+        vestingDuration: BigInt(resolvedVestingDays * 86400),
+        epochDuration: BigInt(86400),
         vaultFactory: vaultFactoryAddr,
         platformTreasury: DEPLOYED.deployer as Address,
       });
@@ -281,7 +323,7 @@ export function CreateLaunchView({
       let launchedVault: Address | undefined;
 
       // 1-Click Instant V2 Launch: auto-generates uniform EIP-712 Stealth Ghost Notes in background
-      const slices = autoSliceDeposit(targetWei, targetWei);
+      const slices = autoSliceDeposit(targetWei, targetWei, creatorNoteCount);
       const generated = slices.map((amt) => ({ amt, kp: createGhostNoteKeypair() }));
       const isNative = selectedQuote.address.toLowerCase() === zeroAddress;
 
@@ -425,6 +467,18 @@ export function CreateLaunchView({
   const targetFloat = Math.max(Number(targetRaiseInput) || 0, 0);
   const targetUsd = targetFloat * selectedQuote.priceUsd;
   const v2OpenMcapUsd = targetUsd * 1.25; // 800M (80%) goes directly into V2 Pool!
+  const activeVestingDays =
+    vestingMode === '7d'
+      ? 7
+      : vestingMode === '14d'
+        ? 14
+        : vestingMode === '30d'
+          ? 30
+          : vestingMode === '90d'
+            ? 90
+            : Math.max(MIN_VESTING_DAYS, Math.min(MAX_VESTING_DAYS, Math.floor(Number(customVestingDays) || MIN_VESTING_DAYS)));
+  const creatorDailyVestedTokens = 50_000_000 / activeVestingDays;
+  const creatorDailyEffectiveTokens = Math.min(creatorDailyVestedTokens, 4_000_000); // 25% of 2% of 800M open pool
   const previewName = name.trim() || 'Quantum Mesh';
   const previewSymbol = (symbol.trim() || 'QMESH').toUpperCase();
   const previewTagline =
@@ -764,33 +818,113 @@ export function CreateLaunchView({
           </div>
         </div>
 
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-300">
+              20% TokenDock Vesting Horizon (Min {MIN_VESTING_DAYS}d · Guarded &le;2.00%/24h)
+            </span>
+            <span className="font-mono-num text-[11px] text-emerald-300">
+              {activeVestingDays}d Linear
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+            {VESTING_PRESETS.map((p) => {
+              const active = vestingMode === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setVestingMode(p.id)}
+                  className={`rounded-xl border px-2 py-2 text-left transition ${
+                    active
+                      ? 'border-emerald-400/60 bg-emerald-400/14 text-emerald-100'
+                      : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:border-slate-700 hover:text-white'
+                  }`}
+                >
+                  <span className="block text-[11.5px] font-semibold leading-tight">{p.label}</span>
+                  <span className={`block text-[10px] mt-0.5 ${active ? 'text-emerald-300/90' : 'text-slate-500'}`}>
+                    {p.sub}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {vestingMode === 'custom' && (
+            <div className="flex items-center gap-2.5 rounded-xl border border-emerald-400/30 bg-emerald-400/[0.06] px-3 py-2">
+              <label htmlFor="poodfun-custom-vesting" className="text-[11px] font-medium text-emerald-200 shrink-0">
+                Custom Days ({MIN_VESTING_DAYS}–{MAX_VESTING_DAYS}):
+              </label>
+              <input
+                id="poodfun-custom-vesting"
+                type="number"
+                min={MIN_VESTING_DAYS}
+                max={MAX_VESTING_DAYS}
+                step={1}
+                value={customVestingDays}
+                onChange={(e) => setCustomVestingDays(e.target.value)}
+                className="poodfun-input w-24 rounded-lg px-2.5 py-1 text-xs font-mono-num"
+              />
+              <span className="text-[10.5px] text-slate-400">
+                Strict minimum {MIN_VESTING_DAYS} days enforced on-chain
+              </span>
+            </div>
+          )}
+
+          <div className="rounded-xl border border-slate-800/90 bg-slate-950/70 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span className="inline-flex items-center gap-1.5 text-slate-300">
+              <Clock className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+              Creator 50M unlocks ~
+              <strong className="font-mono-num text-white">
+                {fmtCompact(creatorDailyVestedTokens, 2)} ${previewSymbol}/day
+              </strong>
+              {creatorDailyVestedTokens > 4_000_000 && (
+                <span className="text-emerald-300/90">
+                  (guarded &le;{fmtCompact(creatorDailyEffectiveTokens, 1)}/day at open pool)
+                </span>
+              )}
+            </span>
+            <span className="text-slate-400">50% fee revenue stays instant</span>
+          </div>
+        </div>
+
+        {/* Creator Private Ghost Notes Count (1 clean note by default instead of fragmented 20) */}
         <div className="space-y-1.5">
-          <span className="text-xs font-medium text-slate-300 block">
-            20% TokenDock Vesting Horizon (Guarded &le;2.00%/24h of V2 Pool)
-          </span>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => setVestingMode('30d')}
-              className={`rounded-xl border py-2.5 text-xs font-medium transition ${
-                vestingMode === '30d'
-                  ? 'border-emerald-400/50 bg-emerald-400/12 text-emerald-200'
-                  : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:text-white'
-              }`}
-            >
-              30d Standard (24h Epoch)
-            </button>
-            <button
-              type="button"
-              onClick={() => setVestingMode('1h')}
-              className={`rounded-xl border py-2.5 text-xs font-medium transition ${
-                vestingMode === '1h'
-                  ? 'border-sky-400/50 bg-sky-400/12 text-sky-200'
-                  : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:text-white'
-              }`}
-            >
-              1h Fast Demo (5m Scaled)
-            </button>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-300">
+              Creator Private Ghost Notes (Can Split On-Chain Anytime)
+            </span>
+            <span className="font-mono-num text-[11px] text-sky-300">
+              {fmtCompact(50_000_000 / creatorNoteCount, 1)} ${previewSymbol} / note
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {(
+              [
+                [1, '1 Note (50M)', 'Cleanest · Max Claim'],
+                [4, '4 Notes (12.5M × 4)', 'Multi-Wallet Ready'],
+                [10, '10 Notes (5M × 10)', 'Granular Stealth'],
+              ] as const
+            ).map(([cnt, title, sub]) => {
+              const active = creatorNoteCount === cnt;
+              return (
+                <button
+                  key={cnt}
+                  type="button"
+                  onClick={() => setCreatorNoteCount(cnt)}
+                  className={`rounded-xl border px-2.5 py-2 text-left transition ${
+                    active
+                      ? 'border-sky-400/55 bg-sky-400/12 text-sky-100'
+                      : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:border-slate-700 hover:text-white'
+                  }`}
+                >
+                  <span className="block text-[11.5px] font-semibold">{title}</span>
+                  <span className={`block text-[10px] mt-0.5 ${active ? 'text-sky-300/90' : 'text-slate-500'}`}>
+                    {sub}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
 

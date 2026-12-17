@@ -191,11 +191,23 @@ export function createFreshStealthWallet(): { address: Address; privateKey: Hex 
 
 /**
  * Auto-slice ANY variable deposit into uniform Fixed-Denomination Ghost Bearer Notes
- * (standard unit = targetRaise / 20 = 5% buckets, up to 20 uniform tranches per tx, well below on-chain 32 limit)
- * so deposits share identical denominations regardless of total deposit size!
+ * (defaults to 20 tranches if `desiredSlices` is omitted, or exact `desiredSlices` 1..20 when chosen by Creator)
+ * so every tranche satisfies on-chain minTranche (>= targetRaise/1000) & sums identically to `totalWei`.
  */
-export function autoSliceDeposit(totalWei: bigint, targetRaiseWei: bigint): bigint[] {
+export function autoSliceDeposit(totalWei: bigint, targetRaiseWei: bigint, desiredSlices?: number): bigint[] {
   if (totalWei <= 0n || targetRaiseWei <= 0n) return [];
+  if (typeof desiredSlices === 'number' && Number.isFinite(desiredSlices)) {
+    const count = Math.max(1, Math.min(20, Math.floor(desiredSlices)));
+    if (count === 1 || totalWei < BigInt(count)) return [totalWei];
+    const base = totalWei / BigInt(count);
+    const rem = totalWei - base * BigInt(count);
+    const slices: bigint[] = [];
+    for (let i = 0; i < count; i++) {
+      slices.push(i === count - 1 ? base + rem : base);
+    }
+    return slices;
+  }
+
   const stdUnit = targetRaiseWei / 20n > 0n ? targetRaiseWei / 20n : totalWei;
   if (totalWei <= stdUnit) return [totalWei];
 

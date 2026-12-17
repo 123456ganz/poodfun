@@ -12,7 +12,7 @@ export async function GET(request: Request) {
 
     const db = await getD1Database();
     if (!db) {
-      return NextResponse.json({ persisted: false, leaves: [], spentNullifiers: [] });
+      return NextResponse.json({ persisted: false, leaves: [], spentNullifiers: [], recentClaims: [], recentLeaves: [] });
     }
 
     await syncZkPoolToD1(db, { force }).catch(() => {});

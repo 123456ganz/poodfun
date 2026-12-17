@@ -1228,29 +1228,46 @@ export async function readTickerFromD1(db: D1DatabaseLike, limit = 30): Promise<
   }));
 }
 
+export interface PublicZkClaimRecord {
+  nullifierHash: string;
+  kind: number; // 1 = Shielded Token Claim, 2 = ERC-4626 Quote Cashback Claim
+  txHash: string;
+  blockNumber: number;
+}
+
+export interface PublicZkLeafRecord {
+  leafIndex: number;
+  commitment: string;
+  syncedBlock: number;
+}
+
 export async function readZkStateFromD1(
   db: D1DatabaseLike,
   zkPoolAddr?: Address
 ): Promise<{
   leaves: string[];
   spentNullifiers: string[];
+  recentClaims: PublicZkClaimRecord[];
+  recentLeaves: PublicZkLeafRecord[];
   lastBlock: number;
   lastSyncedAt: number;
 }> {
   const addr = (zkPoolAddr && isDeployedAddress(zkPoolAddr) ? zkPoolAddr : getZkPoolAddress()).toLowerCase();
   if (!isDeployedAddress(addr)) {
-    return { leaves: [], spentNullifiers: [], lastBlock: 0, lastSyncedAt: 0 };
+    return { leaves: [], spentNullifiers: [], recentClaims: [], recentLeaves: [], lastBlock: 0, lastSyncedAt: 0 };
   }
 
   const [leavesRes, nullRes, stateRow] = await Promise.all([
     db
-      .prepare('SELECT leaf_index, commitment FROM zk_leaves WHERE zk_pool = ? ORDER BY leaf_index ASC')
+      .prepare('SELECT leaf_index, commitment, synced_block FROM zk_leaves WHERE zk_pool = ? ORDER BY leaf_index ASC')
       .bind(addr)
-      .all<{ leaf_index: number; commitment: string }>(),
+      .all<{ leaf_index: number; commitment: string; synced_block: number }>(),
     db
-      .prepare('SELECT nullifier_hash FROM zk_spent_nullifiers WHERE zk_pool = ?')
+      .prepare(
+        'SELECT nullifier_hash, kind, tx_hash, block_number FROM zk_spent_nullifiers WHERE zk_pool = ? ORDER BY block_number DESC'
+      )
       .bind(addr)
-      .all<{ nullifier_hash: string }>(),
+      .all<{ nullifier_hash: string; kind: number; tx_hash: string; block_number: number }>(),
     db
       .prepare('SELECT last_block, last_synced_at FROM sync_state WHERE scope = ?')
       .bind(`zkpool:${addr}`)
@@ -1264,9 +1281,27 @@ export async function readZkStateFromD1(
     leaves.push(leavesRes.results[i].commitment);
   }
 
+  const recentLeaves: PublicZkLeafRecord[] = leavesRes.results
+    .slice(-24)
+    .reverse()
+    .map((r) => ({
+      leafIndex: r.leaf_index,
+      commitment: r.commitment,
+      syncedBlock: r.synced_block,
+    }));
+
+  const recentClaims: PublicZkClaimRecord[] = nullRes.results.slice(0, 30).map((r) => ({
+    nullifierHash: r.nullifier_hash,
+    kind: r.kind,
+    txHash: r.tx_hash,
+    blockNumber: r.block_number,
+  }));
+
   return {
     leaves,
     spentNullifiers: nullRes.results.map((r) => r.nullifier_hash),
+    recentClaims,
+    recentLeaves,
     lastBlock: stateRow?.last_block ?? 0,
     lastSyncedAt: stateRow?.last_synced_at ?? 0,
   };

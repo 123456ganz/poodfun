@@ -36,6 +36,7 @@ export default defineConfig({
         id: '14fc4639-cf64-48e4-8e9b-751b4d8032a9',
         name: 'poodfun-history-db',
       }),
+      RELAYER_PRIVATE_KEY: bindings.secret(),
     },
   }),
 });

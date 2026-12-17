@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Clock,
   Copy,
   Download,
   KeyRound,
@@ -13,6 +14,7 @@ import {
   Sparkles,
   Upload,
   Wallet,
+  Zap,
 } from 'lucide-react';
 import { decodeEventLog, isAddress, zeroAddress, type Address, type Hex } from 'viem';
 import {
@@ -44,6 +46,7 @@ import { toUserNotice, type UserNotice } from '@/lib/friendlyErrors';
 interface LiveNotePreview {
   resolvedVault: Address | null;
   resolvedDeadline: bigint | null;
+  vestingDurationSec: number;
   claimableQuote: bigint;
   rawVestedTokens: bigint;
   liquidityGuardedTokens: bigint;
@@ -53,6 +56,27 @@ interface LiveNotePreview {
   nonce: bigint;
   retired: boolean;
   refunded: boolean;
+}
+
+interface RelayerStatus {
+  enabled: boolean;
+  relayerAddress: Address | null;
+  balanceTbnb: string;
+  feeBps: number;
+  maxFeeBps: number;
+}
+
+function formatDurationLabel(sec: number): string {
+  if (!sec || sec <= 0) return '30d';
+  if (sec >= 86_400) {
+    const days = sec / 86_400;
+    return Number.isInteger(days) ? `${days}d` : `${days.toFixed(1)}d`;
+  }
+  if (sec >= 3_600) {
+    const hrs = sec / 3_600;
+    return Number.isInteger(hrs) ? `${hrs}h` : `${hrs.toFixed(1)}h`;
+  }
+  return `${Math.max(1, Math.round(sec / 60))}m`;
 }
 
 export function GhostVaultView({
@@ -76,12 +100,22 @@ export function GhostVaultView({
   const [loadingLive, setLoadingLive] = useState(false);
   const [nowSec, setNowSec] = useState<number | null>(null);
 
+  // Built-in Cloudflare Workers Gasless Relayer status
+  const [relayerStatus, setRelayerStatus] = useState<RelayerStatus>({
+    enabled: false,
+    relayerAddress: null,
+    balanceTbnb: '0',
+    feeBps: 50,
+    maxFeeBps: 100,
+  });
+
   // Claim Modal state
   const [claimTarget, setClaimTarget] = useState<{ note: StoredGhostNote; vault: Address } | null>(null);
+  const [claimMode, setClaimMode] = useState<'autoRelayer' | 'direct'>('autoRelayer');
   const [recipientInput, setRecipientInput] = useState('');
   const [generatedFresh, setGeneratedFresh] = useState<{ address: Address; privateKey: Hex } | null>(null);
   const [freshBackedUp, setFreshBackedUp] = useState(false);
-  const [relayerFeeBps, setRelayerFeeBps] = useState(0);
+  const [relayerFeeBps, setRelayerFeeBps] = useState(50);
   const [claiming, setClaiming] = useState(false);
   const [copiedFresh, setCopiedFresh] = useState(false);
 
@@ -94,6 +128,26 @@ export function GhostVaultView({
     setNowSec(Math.floor(Date.now() / 1000));
     const t = setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 15_000);
     return () => clearInterval(t);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/relayer/info')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: RelayerStatus | null) => {
+        if (!active || !data) return;
+        setRelayerStatus({
+          enabled: Boolean(data.enabled && data.relayerAddress),
+          relayerAddress: data.relayerAddress ?? null,
+          balanceTbnb: data.balanceTbnb ?? '0',
+          feeBps: typeof data.feeBps === 'number' ? data.feeBps : 50,
+          maxFeeBps: typeof data.maxFeeBps === 'number' ? data.maxFeeBps : 100,
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -153,6 +207,7 @@ export function GhostVaultView({
             next[note.id] = {
               resolvedVault: null,
               resolvedDeadline: deadline,
+              vestingDurationSec: launch?.vestingDuration ?? 2_592_000,
               claimableQuote: 0n,
               rawVestedTokens: 0n,
               liquidityGuardedTokens: 0n,
@@ -166,7 +221,7 @@ export function GhostVaultView({
             return;
           }
           try {
-            const [state, prev] = await Promise.all([
+            const [state, prev, onChainVesting] = await Promise.all([
               publicClient.readContract({
                 address: vault,
                 abi: VAULT_ABI,
@@ -179,10 +234,21 @@ export function GhostVaultView({
                 functionName: 'previewNoteClaimable',
                 args: [BigInt(note.noteId)],
               }),
+              launch?.vestingDuration
+                ? Promise.resolve(launch.vestingDuration)
+                : publicClient
+                    .readContract({
+                      address: vault,
+                      abi: VAULT_ABI,
+                      functionName: 'vestingDuration',
+                    })
+                    .then((v) => Number(v))
+                    .catch(() => 2_592_000),
             ]);
             next[note.id] = {
               resolvedVault: vault,
               resolvedDeadline: deadline,
+              vestingDurationSec: onChainVesting || 2_592_000,
               claimedQuote: state[3],
               claimedTokens: state[4],
               nonce: state[5],
@@ -278,9 +344,6 @@ export function GhostVaultView({
 
     setClaiming(true);
     try {
-      const { walletClient, account } = await getConnectedWalletClient();
-      onAccountSynced(account);
-
       // Always fetch LIVE on-chain nonce right before signing EIP-712!
       const liveState = await publicClient.readContract({
         address: claimTarget.vault,
@@ -291,7 +354,9 @@ export function GhostVaultView({
       const liveNonce = liveState[5];
       const deadline = BigInt(Math.floor(Date.now() / 1000) + 1800);
       const recipient = recipientInput.trim() as Address;
+      const effectiveFeeBps = claimMode === 'autoRelayer' ? relayerStatus.feeBps : relayerFeeBps;
 
+      // EIP-712 signature is computed 100% locally using the Ghost Note bearer key — zero MetaMask prompt needed for gasless relay!
       const sig = await signStealthClaimTicket({
         signerPrivateKey: claimTarget.note.signerPrivateKey,
         vault: claimTarget.vault,
@@ -299,25 +364,59 @@ export function GhostVaultView({
         noteId: claimTarget.note.noteId,
         nonce: liveNonce,
         recipient,
-        maxRelayerFeeBps: relayerFeeBps,
+        maxRelayerFeeBps: effectiveFeeBps,
         deadline,
       });
 
-      const hash = await safeWriteContract({
-        walletClient,
-        account,
-        address: claimTarget.vault,
-        abi: VAULT_ABI,
-        functionName: 'claimNoteGradual',
-        args: [BigInt(claimTarget.note.noteId), claimTarget.note.salt, recipient, relayerFeeBps, deadline, sig],
-      });
+      if (claimMode === 'autoRelayer') {
+        if (!relayerStatus.enabled || !relayerStatus.relayerAddress) {
+          throw new Error('Built-in gasless relayer is currently unavailable. Switch to Direct Wallet Submit.');
+        }
+        const relayRes = await fetch('/api/relayer/claim', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            kind: 'CREATOR_NOTE',
+            vault: claimTarget.vault,
+            noteId: claimTarget.note.noteId,
+            salt: claimTarget.note.salt,
+            recipient,
+            maxRelayerFeeBps: effectiveFeeBps,
+            deadline: deadline.toString(),
+            signature: sig,
+          }),
+        });
+        const relayJson = (await relayRes.json()) as { ok?: boolean; txHash?: Hex; error?: string };
+        if (!relayRes.ok || !relayJson.ok || !relayJson.txHash) {
+          throw new Error(relayJson.error || 'Gasless relayer failed to submit stealth claim.');
+        }
 
-      await waitForConfirmedReceipt(hash);
-      onNotify({
-        tone: 'success',
-        title: 'EIP-712 Stealth Claim Settled On-Chain!',
-        message: `Quote payback and liquidity-guarded vested tokens delivered directly to ${shortAddr(recipient)}.`,
-      });
+        onNotify({
+          tone: 'success',
+          title: '1-Click Gasless Stealth Claim Settled!',
+          message: `50% Creator fee revenue & vested tokens delivered to ${shortAddr(recipient)} via Built-in Relayer (zero MetaMask popup, zero gas!).`,
+        });
+      } else {
+        const { walletClient, account } = await getConnectedWalletClient();
+        onAccountSynced(account);
+
+        const hash = await safeWriteContract({
+          walletClient,
+          account,
+          address: claimTarget.vault,
+          abi: VAULT_ABI,
+          functionName: 'claimNoteGradual',
+          args: [BigInt(claimTarget.note.noteId), claimTarget.note.salt, recipient, effectiveFeeBps, deadline, sig],
+        });
+
+        await waitForConfirmedReceipt(hash);
+        onNotify({
+          tone: 'success',
+          title: 'EIP-712 Stealth Claim Settled On-Chain!',
+          message: `50% Creator fee revenue and vested tokens delivered directly to ${shortAddr(recipient)}.`,
+        });
+      }
+
       setClaimTarget(null);
       await onRefreshLaunches();
       await refreshLivePreviews();
@@ -565,45 +664,64 @@ export function GhostVaultView({
 
                 <div className="grid grid-cols-2 gap-2.5 text-xs">
                   <div className="rounded-2xl bg-slate-950/65 border border-slate-800/80 p-3">
-                    <p className="text-[10px] uppercase text-slate-500">LP Tranche Principal</p>
+                    <p className="text-[10px] uppercase text-slate-500">Creator Fee Weight</p>
                     <p className="font-mono-num font-semibold text-white mt-0.5">
                       {fmtTokenWei(BigInt(note.quoteAmountWei), 4)} {note.quoteSymbol}
                     </p>
                   </div>
                   <div className="rounded-2xl bg-slate-950/65 border border-slate-800/80 p-3">
-                    <p className="text-[10px] uppercase text-slate-500">Curve Token Allocation</p>
+                    <p className="text-[10px] uppercase text-slate-500">Creator Vesting Pool</p>
                     <p className="font-mono-num font-semibold text-sky-300 mt-0.5">
                       {fmtTokenWei(BigInt(note.tokenAllocationWei), 2)} {note.tokenSymbol}
                     </p>
                   </div>
                 </div>
 
-                {vault && live && !retired && (
-                  <div className="rounded-2xl bg-emerald-950/25 border border-emerald-400/20 p-3.5 space-y-1.5 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-300">Claimable Quote Payback</span>
-                      <span className="font-mono-num font-bold text-emerald-300">
-                        {fmtTokenWei(live.claimableQuote, 5)} {note.quoteSymbol}
-                      </span>
+                {vault && live && !retired && (() => {
+                  const durSec = live.vestingDurationSec || launch?.vestingDuration || 2_592_000;
+                  const durLabel = formatDurationLabel(durSec);
+                  const allocWei = BigInt(note.tokenAllocationWei);
+                  const ratePeriodSec = durSec >= 86_400 ? 86_400 : Math.min(durSec, 3_600);
+                  const rateUnit = durSec >= 86_400 ? '/day' : durSec >= 3_600 ? '/hr' : `/${durLabel}`;
+                  const rateWei = durSec > 0 ? (allocWei * BigInt(ratePeriodSec)) / BigInt(durSec) : allocWei;
+                  const pctStr = (Number(live.unlockedProgressBps) / 100).toFixed(2);
+
+                  return (
+                    <div className="rounded-2xl bg-emerald-950/25 border border-emerald-400/20 p-3.5 space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-300">Creator 50% Fee Revenue (Instant)</span>
+                        <span className="font-mono-num font-bold text-emerald-300">
+                          {fmtTokenWei(live.claimableQuote, 5)} {note.quoteSymbol}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-300">Vested Tokens Unlocked Now</span>
+                        <span className="font-mono-num font-bold text-sky-300">
+                          {fmtTokenWei(live.liquidityGuardedTokens, 2)} {note.tokenSymbol}
+                        </span>
+                      </div>
+                      {isThrottled ? (
+                        <p className="text-[10.5px] text-amber-200/90 leading-snug pt-0.5">
+                          Anti-Dump Guard active (&le;2%/24h of V2 pool): {fmtTokenWei(live.rawVestedTokens, 2)} vested
+                          &rarr; safely throttled to protect price; remainder stays claimable.
+                        </p>
+                      ) : (
+                        <p className="text-[10.5px] text-slate-400 leading-snug pt-0.5 flex items-start gap-1.5">
+                          <Clock className="h-3 w-3 text-emerald-400/80 shrink-0 mt-0.5" />
+                          <span>
+                            Linear {durLabel} vesting unlocks every second ({pctStr}% elapsed &middot; ~
+                            {fmtTokenWei(rateWei, 1)} {note.tokenSymbol}
+                            {rateUnit} for this note).
+                          </span>
+                        </p>
+                      )}
+                      <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-emerald-400/15">
+                        <span>Vesting Schedule ({durLabel} Linear)</span>
+                        <span className="font-mono-num text-emerald-200">{pctStr}%</span>
+                      </div>
                     </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-300">Fair Guarded Claimable</span>
-                      <span className="font-mono-num font-bold text-sky-300">
-                        {fmtTokenWei(live.liquidityGuardedTokens, 2)} {note.tokenSymbol}
-                      </span>
-                    </div>
-                    {isThrottled && (
-                      <p className="text-[10px] text-amber-200/90">
-                        Anti-dump cap active: {fmtTokenWei(live.rawVestedTokens, 2)} raw vested &rarr; safely throttled
-                        by &le;2%/24h V2 pool depth.
-                      </p>
-                    )}
-                    <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-emerald-400/15">
-                      <span>Vesting Progress</span>
-                      <span className="font-mono-num">{(Number(live.unlockedProgressBps) / 100).toFixed(2)}%</span>
-                    </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 <div className="flex items-center gap-2 pt-1">
                   {vault && !retired ? (
@@ -611,11 +729,13 @@ export function GhostVaultView({
                       <button
                         type="button"
                         onClick={() => {
+                          const useAuto = Boolean(relayerStatus.enabled && relayerStatus.relayerAddress);
                           setClaimTarget({ note, vault });
+                          setClaimMode(useAuto ? 'autoRelayer' : 'direct');
                           setGeneratedFresh(null);
                           setFreshBackedUp(false);
                           setRecipientInput('');
-                          setRelayerFeeBps(0);
+                          setRelayerFeeBps(useAuto ? relayerStatus.feeBps : 0);
                         }}
                         className="poodfun-btn-primary flex-1 rounded-xl py-2.5 text-xs inline-flex items-center justify-center gap-1.5"
                       >
@@ -766,42 +886,110 @@ export function GhostVaultView({
               </div>
             )}
 
-            <div className="space-y-1.5">
-              <span className="text-xs font-medium text-slate-300 block">Gasless Relayer Fee Cap</span>
-              <div className="grid grid-cols-3 gap-2">
-                {[
-                  [0, '0% Direct'],
-                  [50, '0.5% Relayer'],
-                  [100, '1.0% Relayer'],
-                ].map(([bps, lbl]) => (
-                  <button
-                    key={bps}
-                    type="button"
-                    onClick={() => setRelayerFeeBps(Number(bps))}
-                    className={`rounded-xl border py-2 text-xs font-medium transition ${
-                      relayerFeeBps === Number(bps)
-                        ? 'border-emerald-400/50 bg-emerald-400/12 text-emerald-200'
-                        : 'border-slate-800 bg-slate-950/60 text-slate-400'
-                    }`}
-                  >
-                    {lbl}
-                  </button>
-                ))}
+            <div className="space-y-2">
+              <span className="text-xs font-medium text-slate-300 block">Submission Method</span>
+              <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-800 bg-slate-950/70 p-1">
+                <button
+                  type="button"
+                  disabled={!relayerStatus.enabled}
+                  onClick={() => {
+                    setClaimMode('autoRelayer');
+                    setRelayerFeeBps(relayerStatus.feeBps);
+                  }}
+                  className={`rounded-lg py-2 px-2 text-xs font-semibold transition inline-flex items-center justify-center gap-1.5 disabled:opacity-40 ${
+                    claimMode === 'autoRelayer'
+                      ? 'border border-emerald-400/50 bg-emerald-400/15 text-emerald-200'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Zap className="h-3.5 w-3.5" />
+                  1-Click Gasless ({(relayerStatus.feeBps / 100).toFixed(1)}%)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClaimMode('direct');
+                    setRelayerFeeBps(0);
+                  }}
+                  className={`rounded-lg py-2 px-2 text-xs font-semibold transition ${
+                    claimMode === 'direct'
+                      ? 'border border-sky-400/50 bg-sky-400/15 text-sky-200'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Direct Wallet (0% Fee)
+                </button>
               </div>
-              <p className="text-[10px] text-slate-400">
-                Your connected wallet submits the tx (acting as relayer if different from recipient; fee is taken from
-                claimed quote revenue or vested tokens, capped strictly at &le;1%).
-              </p>
+
+              {claimMode === 'autoRelayer' && relayerStatus.enabled && relayerStatus.relayerAddress ? (
+                <div className="rounded-xl border border-emerald-400/30 bg-emerald-400/10 p-3 text-[11px] space-y-1">
+                  <div className="flex items-center justify-between text-emerald-200 font-semibold">
+                    <span>Built-in Gasless Relayer Online</span>
+                    <span className="font-mono-num text-[10px]">
+                      {shortAddr(relayerStatus.relayerAddress, 6, 4)} · {relayerStatus.balanceTbnb} tBNB
+                    </span>
+                  </div>
+                  <p className="text-slate-300 leading-snug">
+                    Your EIP-712 Stealth Ticket is signed 100% locally in your browser &amp; relayed with{' '}
+                    <strong className="text-white">zero MetaMask popup, zero gas, and zero link</strong> to your Creator
+                    wallet.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <div className="grid grid-cols-3 gap-2">
+                    {[
+                      [0, '0% Direct'],
+                      [50, '0.5% Cap'],
+                      [100, '1.0% Cap'],
+                    ].map(([bps, lbl]) => (
+                      <button
+                        key={bps}
+                        type="button"
+                        onClick={() => setRelayerFeeBps(Number(bps))}
+                        className={`rounded-xl border py-1.5 text-[11px] font-medium transition ${
+                          relayerFeeBps === Number(bps)
+                            ? 'border-sky-400/50 bg-sky-400/12 text-sky-200'
+                            : 'border-slate-800 bg-slate-950/60 text-slate-400'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-[10.5px] text-slate-400">
+                    Your connected wallet submits the tx directly (0% fee when direct; switch wallet if you want extra
+                    privacy, or use 1-Click Gasless above).
+                  </p>
+                </div>
+              )}
             </div>
 
             <button
               type="button"
-              disabled={claiming || !recipientInput.trim() || Boolean(generatedFresh && !freshBackedUp)}
+              disabled={
+                claiming ||
+                !recipientInput.trim() ||
+                Boolean(generatedFresh && !freshBackedUp) ||
+                (claimMode === 'autoRelayer' && !relayerStatus.enabled)
+              }
               onClick={executeStealthClaim}
-              className="poodfun-btn-primary w-full rounded-2xl py-3 text-sm inline-flex items-center justify-center gap-2"
+              className="poodfun-btn-primary w-full rounded-2xl py-3 text-sm inline-flex items-center justify-center gap-2 disabled:opacity-40"
             >
-              {claiming ? <Loader2 className="h-4 w-4 animate-spin" /> : <Shield className="h-4 w-4" />}
-              {claiming ? 'Verifying EIP-712 Ticket & Settling…' : 'Sign & Claim Anonymously'}
+              {claiming ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : claimMode === 'autoRelayer' ? (
+                <Zap className="h-4 w-4" />
+              ) : (
+                <Shield className="h-4 w-4" />
+              )}
+              {claiming
+                ? claimMode === 'autoRelayer'
+                  ? 'Signing EIP-712 & Relaying Gaslessly…'
+                  : 'Verifying EIP-712 Ticket & Settling…'
+                : claimMode === 'autoRelayer'
+                  ? `1-Click Gasless Stealth Claim (${(relayerStatus.feeBps / 100).toFixed(1)}% Fee · Zero Gas)`
+                  : 'Sign EIP-712 & Claim Directly (0% Fee)'}
             </button>
           </div>
         </div>

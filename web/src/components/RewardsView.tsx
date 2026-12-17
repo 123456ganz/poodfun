@@ -16,6 +16,7 @@ import {
   Sparkles,
   Upload,
   Wallet,
+  Zap,
 } from 'lucide-react';
 import { decodeEventLog, isAddress, zeroAddress, type Address, type Hex } from 'viem';
 import {
@@ -73,6 +74,14 @@ interface ZkNoteLocalState {
   rewardQuote: bigint;
 }
 
+interface RelayerStatus {
+  enabled: boolean;
+  relayerAddress: Address | null;
+  balanceTbnb: string;
+  feeBps: number;
+  maxFeeBps: number;
+}
+
 export function RewardsView({
   notes,
   launches,
@@ -104,20 +113,30 @@ export function RewardsView({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [provingStep, setProvingStep] = useState<string | null>(null);
 
+  // Built-in Cloudflare Workers Gasless Relayer status
+  const [relayerStatus, setRelayerStatus] = useState<RelayerStatus>({
+    enabled: false,
+    relayerAddress: null,
+    balanceTbnb: '0',
+    feeBps: 50,
+    maxFeeBps: 100,
+  });
+
   // Groth16 ZK Withdrawal Modal state (Audit CRITICAL-1, CRITICAL-2, CRITICAL-3)
   const [claimNote, setClaimNote] = useState<StoredZkNote | null>(null);
-  const [submitMode, setSubmitMode] = useState<'direct' | 'exportRelayer'>('direct');
+  const [submitMode, setSubmitMode] = useState<'autoRelayer' | 'direct' | 'exportRelayer'>('autoRelayer');
   const [recipientInput, setRecipientInput] = useState('');
   const [boundRelayerInput, setBoundRelayerInput] = useState('');
   const [freshWallet, setFreshWallet] = useState<{ address: Address; privateKey: Hex } | null>(null);
   const [freshBackedUp, setFreshBackedUp] = useState(false);
   const [allowWalletATestOverride, setAllowWalletATestOverride] = useState(false);
   const [chunkMode, setChunkMode] = useState<'50' | '25' | '100'>('50');
-  const [relayerBps, setRelayerBps] = useState(0); // Default 0% for direct self-submit (Audit CRITICAL-1!)
+  const [relayerBps, setRelayerBps] = useState(50);
   const [copiedFresh, setCopiedFresh] = useState(false);
   const [postClaimReceipt, setPostClaimReceipt] = useState<{
     txHash?: Hex;
     exportedOnly?: boolean;
+    relayedBy?: Address;
     recipient: Address;
     proveTimeMs: number;
     changeLeafIndex: number | null;
@@ -199,6 +218,26 @@ export function RewardsView({
     refreshRewardsState();
   }, [refreshRewardsState]);
 
+  useEffect(() => {
+    let active = true;
+    fetch('/api/relayer/info')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: RelayerStatus | null) => {
+        if (!active || !data) return;
+        setRelayerStatus({
+          enabled: Boolean(data.enabled && data.relayerAddress),
+          relayerAddress: data.relayerAddress ?? null,
+          balanceTbnb: data.balanceTbnb ?? '0',
+          feeBps: typeof data.feeBps === 'number' ? data.feeBps : 50,
+          maxFeeBps: typeof data.maxFeeBps === 'number' ? data.maxFeeBps : 100,
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Audit MEDIUM-5: Multi-tab localStorage synchronization
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -243,16 +282,17 @@ export function RewardsView({
 
   function openZkClaimModal(note: StoredZkNote) {
     const noteAmt = BigInt(note.amountWei);
+    const useAuto = Boolean(relayerStatus.enabled && relayerStatus.relayerAddress);
     setClaimNote(note);
     setPostClaimReceipt(null);
-    setSubmitMode('direct');
+    setSubmitMode(useAuto ? 'autoRelayer' : 'direct');
     setFreshWallet(null);
     setFreshBackedUp(false);
     setAllowWalletATestOverride(false);
     setRecipientInput('');
     setBoundRelayerInput('');
     setChunkMode(noteAmt >= 2n ? '50' : '100');
-    setRelayerBps(0);
+    setRelayerBps(useAuto ? relayerStatus.feeBps : 0);
     setCopiedFresh(false);
     setProvingStep(null);
   }
@@ -313,7 +353,18 @@ export function RewardsView({
     // Validate relayer binding (Audit H-02: open relayer 0x0 strictly requires 0% fee!)
     let relayerAddr: Address = zeroAddress;
     let effectiveRelayerBps = 0;
-    if (submitMode === 'exportRelayer') {
+    if (submitMode === 'autoRelayer') {
+      if (!relayerStatus.enabled || !relayerStatus.relayerAddress) {
+        onNotify({
+          tone: 'warning',
+          title: 'Built-in Gasless Relayer unavailable',
+          message: 'Switch to Direct Submit or Export Relayer Proof JSON while the relayer wallet refills.',
+        });
+        return;
+      }
+      relayerAddr = relayerStatus.relayerAddress;
+      effectiveRelayerBps = relayerStatus.feeBps;
+    } else if (submitMode === 'exportRelayer') {
       if (relayerBps > 0) {
         if (!isAddress(boundRelayerInput.trim())) {
           onNotify({
@@ -337,7 +388,7 @@ export function RewardsView({
         onNotify({
           tone: 'warning',
           title: 'Switch away from Buyer Wallet A first',
-          message: 'Submitting from Wallet A links Wallet A -> Wallet B on BscScan. Switch MetaMask to Wallet B, use Relayer Proof Export, or confirm testnet override.',
+          message: 'Use "1-Click Gasless Relayer" (recommended!) or switch MetaMask to a fresh wallet so Wallet A never submits the withdrawal.',
         });
         return;
       }
@@ -451,6 +502,113 @@ export function RewardsView({
           title: `Zero-Secret Groth16 Proof Exported (${proof.proveTimeMs}ms)!`,
           message: `Submit this JSON via your relayer or a separate wallet — Wallet A never interacts on-chain!`,
         });
+        return;
+      }
+
+      // MODE C: 1-Click Built-in Automatic Gasless Relayer (Zero Wallet A link, Zero MetaMask popup, 0 tBNB needed on Wallet B!)
+      if (submitMode === 'autoRelayer') {
+        setProvingStep(`3/3 Proof generated in ${proof.proveTimeMs}ms — Built-in Gasless Relayer submitting on-chain…`);
+        const relayerPayload =
+          claimNote.kind === 'TOKEN'
+            ? {
+                kind: 'ZK_TOKEN' as const,
+                zkPool: claimNote.zkPool,
+                pA: proof.pA.map((x) => x.toString()),
+                pB: proof.pB.map((row) => row.map((x) => x.toString())),
+                pC: proof.pC.map((x) => x.toString()),
+                root: proof.root.toString(),
+                nullifierHash: proof.nullifierHash.toString(),
+                token: claimNote.token,
+                withdrawAmount: withdrawAmt.toString(),
+                changeCommitment: proof.changeCommitment.toString(),
+                recipient,
+                relayerFeeBps: effectiveRelayerBps,
+              }
+            : {
+                kind: 'ZK_REWARD' as const,
+                vault: claimNote.vault,
+                pA: proof.pA.map((x) => x.toString()),
+                pB: proof.pB.map((row) => row.map((x) => x.toString())),
+                pC: proof.pC.map((x) => x.toString()),
+                root: proof.root.toString(),
+                nullifierHash: proof.nullifierHash.toString(),
+                withdrawShares: withdrawAmt.toString(),
+                changeCommitment: proof.changeCommitment.toString(),
+                recipient,
+                relayerFeeBps: effectiveRelayerBps,
+              };
+
+        const relayRes = await fetch('/api/relayer/claim', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(relayerPayload),
+        });
+        const relayJson = (await relayRes.json()) as {
+          ok?: boolean;
+          txHash?: Hex;
+          relayerAddress?: Address;
+          changeLeafIndex?: number | null;
+          error?: string;
+        };
+        if (!relayRes.ok || !relayJson.ok || !relayJson.txHash) {
+          throw new Error(relayJson.error || 'Gasless relayer failed to submit proof on-chain.');
+        }
+
+        let resolvedChangeIdx: number | null =
+          typeof relayJson.changeLeafIndex === 'number' ? relayJson.changeLeafIndex : null;
+        if (proof.changeAmount > 0n && proof.changeCommitment > 0n && resolvedChangeIdx === null) {
+          const freshLeaves = await fetchZkPoolLeaves(claimNote.zkPool);
+          for (let i = freshLeaves.length - 1; i >= 0; i--) {
+            if (freshLeaves[i] === proof.changeCommitment) {
+              resolvedChangeIdx = i;
+              break;
+            }
+          }
+        }
+
+        let changeNote: StoredZkNote | null = null;
+        if (proof.changeAmount > 0n && proof.changeCommitment > 0n && resolvedChangeIdx !== null) {
+          changeNote = {
+            ...claimNote,
+            id: `${claimNote.zkPool.toLowerCase()}:${claimNote.kind}:${resolvedChangeIdx}`,
+            leafIndex: resolvedChangeIdx,
+            commitment: proof.changeCommitment.toString(),
+            secret: proof.changeSecret.toString(),
+            nullifier: proof.changeNullifier.toString(),
+            amountWei: proof.changeAmount.toString(),
+            spent: false,
+            isChangeNote: true,
+            txHash: relayJson.txHash,
+            createdAt: Date.now(),
+          };
+          clearPendingZkEntries([pendingId]);
+        }
+
+        const { merged, persisted } = markZkNoteSpentAndAddChange(claimNote.id, changeNote);
+        setZkNotes(merged);
+        triggerHistorySync({ scope: 'zk', force: true }).catch(() => {});
+        if (!persisted && changeNote) {
+          downloadZkNotesBackup(merged, `poodfun-zk-BACKUP-${claimNote.tokenSymbol.toLowerCase()}.json`);
+        }
+
+        setPostClaimReceipt({
+          txHash: relayJson.txHash,
+          relayedBy: relayJson.relayerAddress ?? relayerAddr,
+          recipient,
+          proveTimeMs: proof.proveTimeMs,
+          changeLeafIndex: resolvedChangeIdx,
+          freshWallet,
+        });
+        setProvingStep(null);
+
+        onNotify({
+          tone: 'success',
+          title: `1-Click Gasless ZK Claim Confirmed (${proof.proveTimeMs}ms)!`,
+          message: changeNote
+            ? `Relayed with zero Wallet A link to ${shortAddr(recipient)} & Change Note saved at Leaf #${changeNote.leafIndex}!`
+            : `Relayed with zero Wallet A link to ${shortAddr(recipient)} (0 tBNB gas spent by you!).`,
+        });
+        await Promise.all([onRefreshLaunches(), refreshRewardsState()]);
         return;
       }
 
@@ -758,6 +916,34 @@ export function RewardsView({
               </div>
             </div>
 
+            {/* 3-Pill Ticket Legend so every user immediately understands what each ZK Note card is */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2 rounded-xl border border-[#27324a]/80 bg-[#0b101b]/75 p-2.5 text-[11px]">
+              <div className="flex items-start gap-2">
+                <span className="mt-0.5 shrink-0 rounded-full bg-[#52e3be]/15 border border-[#52e3be]/30 px-2 py-0.5 text-[9.5px] font-semibold text-[#9af4d8]">
+                  ZK Shielded Tokens
+                </span>
+                <span className="text-[#94a3b8] leading-snug">
+                  Tokens you bought privately, locked in the Merkle pool until withdrawn to Fresh Wallet B.
+                </span>
+              </div>
+              <div className="flex items-start gap-2">
+                <span className="mt-0.5 shrink-0 rounded-full bg-[#5cc8f5]/15 border border-[#5cc8f5]/30 px-2 py-0.5 text-[9.5px] font-semibold text-[#7dd3fc]">
+                  ZK 40% Cashback
+                </span>
+                <span className="text-[#94a3b8] leading-snug">
+                  Instant 40% trading-fee cashback in quote currency (tUSDT/tBNB/Stocks) from your ZK buys.
+                </span>
+              </div>
+              <div className="flex items-start gap-2">
+                <span className="mt-0.5 shrink-0 rounded-full bg-[#fbbf24]/15 border border-[#fbbf24]/30 px-2 py-0.5 text-[9.5px] font-semibold text-[#fde68a]">
+                  Change Note
+                </span>
+                <span className="text-[#94a3b8] leading-snug">
+                  Encrypted leftover tokens auto-returned to you whenever you withdraw a 25% or 50% round chunk.
+                </span>
+              </div>
+            </div>
+
             {zkNotes.length === 0 ? (
               <div className="poodfun-card rounded-2xl p-7 text-center space-y-2 border-dashed">
                 <Shield className="h-7 w-7 text-[#52e3be]/70 mx-auto" />
@@ -985,6 +1171,12 @@ export function RewardsView({
                   </h3>
                 </div>
                 <div className="rounded-xl border border-[#27324a] bg-[#0b101b] p-3.5 space-y-2 text-xs">
+                  {postClaimReceipt.relayedBy && (
+                    <div className="flex justify-between">
+                      <span className="text-[#8391ae]">Gasless Relayer (Zero Wallet A Link)</span>
+                      <span className="font-mono-num text-[#48dfa8]">{shortAddr(postClaimReceipt.relayedBy, 6, 4)}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between">
                     <span className="text-[#8391ae]">Destination Wallet B</span>
                     <span className="font-mono-num text-[#f7f9ff]">{shortAddr(postClaimReceipt.recipient, 8, 6)}</span>
@@ -1052,21 +1244,37 @@ export function RewardsView({
                   </button>
                 </div>
 
-                {/* Audit CRITICAL-1: Submission Mode Switch (Direct 0% vs Bound Relayer Proof Export) */}
-                <div className="grid grid-cols-2 gap-1 rounded-xl border border-[#27324a] bg-[#0b101b] p-1">
+                {/* Submission Mode Switch: 1-Click Gasless Relayer (Default!) vs Direct Submit vs Export JSON */}
+                <div className="grid grid-cols-3 gap-1 rounded-xl border border-[#27324a] bg-[#0b101b] p-1">
+                  <button
+                    type="button"
+                    disabled={!relayerStatus.enabled}
+                    onClick={() => {
+                      setSubmitMode('autoRelayer');
+                      setRelayerBps(relayerStatus.feeBps);
+                    }}
+                    className={`rounded-lg py-1.5 px-1.5 text-[10.5px] font-semibold transition-colors disabled:opacity-40 inline-flex items-center justify-center gap-1 ${
+                      submitMode === 'autoRelayer'
+                        ? 'bg-[#52e3be]/20 text-[#9af4d8] border border-[#52e3be]/50'
+                        : 'text-[#8391ae] hover:text-[#f7f9ff]'
+                    }`}
+                  >
+                    <Zap className="h-3 w-3 shrink-0" />
+                    <span>Gasless ({(relayerStatus.feeBps / 100).toFixed(1)}%)</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
                       setSubmitMode('direct');
                       setRelayerBps(0);
                     }}
-                    className={`rounded-lg py-1.5 text-[11px] font-semibold transition-colors ${
+                    className={`rounded-lg py-1.5 px-1.5 text-[10.5px] font-semibold transition-colors ${
                       submitMode === 'direct'
-                        ? 'bg-[#52e3be]/18 text-[#9af4d8] border border-[#52e3be]/40'
+                        ? 'bg-[#5cc8f5]/18 text-[#7dd3fc] border border-[#5cc8f5]/40'
                         : 'text-[#8391ae] hover:text-[#f7f9ff]'
                     }`}
                   >
-                    Direct Submit (0% Fee · Switch Wallet)
+                    Direct (0% Fee)
                   </button>
                   <button
                     type="button"
@@ -1074,17 +1282,41 @@ export function RewardsView({
                       setSubmitMode('exportRelayer');
                       setRelayerBps(50);
                     }}
-                    className={`rounded-lg py-1.5 text-[11px] font-semibold transition-colors ${
+                    className={`rounded-lg py-1.5 px-1.5 text-[10.5px] font-semibold transition-colors ${
                       submitMode === 'exportRelayer'
                         ? 'bg-[#5cc8f5]/18 text-[#7dd3fc] border border-[#5cc8f5]/40'
                         : 'text-[#8391ae] hover:text-[#f7f9ff]'
                     }`}
                   >
-                    Export Relayer Proof JSON (Gasless)
+                    Export JSON
                   </button>
                 </div>
 
-                {/* RED Privacy Guard Banner if connected wallet is still Buyer Wallet A (Audit CRITICAL-1!) */}
+                {/* Built-in Automatic Gasless Relayer Banner */}
+                {submitMode === 'autoRelayer' && relayerStatus.enabled && relayerStatus.relayerAddress && (
+                  <div className="rounded-xl border border-[#52e3be]/35 bg-[#52e3be]/10 p-3 space-y-1 text-[11px]">
+                    <div className="flex items-center justify-between gap-2 text-[#9af4d8]">
+                      <span className="font-bold inline-flex items-center gap-1.5">
+                        <Zap className="h-3.5 w-3.5 text-[#52e3be]" />
+                        1-Click Built-in Gasless Relayer Online
+                      </span>
+                      <span className="font-mono-num text-[10px] text-[#52e3be]">
+                        {shortAddr(relayerStatus.relayerAddress, 6, 4)} · {relayerStatus.balanceTbnb} tBNB
+                      </span>
+                    </div>
+                    <p className="text-[#bcc6dc] leading-snug">
+                      <strong className="text-[#f7f9ff]">Zero MetaMask popup · Zero Wallet A link on BscScan · 0 tBNB needed on Wallet B.</strong>{' '}
+                      Your Groth16 proof is generated 100% locally in your browser — zero secrets are ever sent to the server.
+                    </p>
+                    {isRecipientSameAsBuyer && (
+                      <p className="text-[#fde68a] pt-1 font-medium">
+                        Tip: Destination matches Buyer Wallet A — click &quot;Generate Fresh Wallet B&quot; below for full unlinkability.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* RED Privacy Guard Banner if connected wallet is still Buyer Wallet A in Direct Submit mode */}
                 {submitMode === 'direct' && (isSameAsBuyerWalletA || isRecipientSameAsBuyer) && (
                   <div className="rounded-xl border border-[#fb7185]/45 bg-[#fb7185]/12 p-3 space-y-2 text-[11px]">
                     <div className="flex items-start gap-2 text-[#fda4af]">
@@ -1092,7 +1324,8 @@ export function RewardsView({
                       <div>
                         <p className="font-bold">Privacy Warning: Connected MetaMask is Buyer Wallet A!</p>
                         <p className="text-[#fecdd3]/90 leading-snug mt-0.5">
-                          For true unlinkability on BscScan, switch MetaMask to a separate gas-funded wallet (or Wallet B), OR use <strong>Export Relayer Proof JSON</strong> above so Wallet A never submits the withdrawal.
+                          For true unlinkability on BscScan, use{' '}
+                          <strong>1-Click Gasless Relayer</strong> above (zero Wallet A link &amp; zero gas!) or switch MetaMask to a separate gas-funded wallet.
                         </p>
                       </div>
                     </div>
@@ -1262,18 +1495,29 @@ export function RewardsView({
                     busyKey !== null ||
                     !isAddress(recipientInput.trim()) ||
                     Boolean(freshWallet && !freshBackedUp) ||
+                    (submitMode === 'autoRelayer' && !relayerStatus.enabled) ||
                     (submitMode === 'direct' && isSameAsBuyerWalletA && !allowWalletATestOverride) ||
                     (submitMode === 'exportRelayer' && relayerBps > 0 && !isAddress(boundRelayerInput.trim()))
                   }
                   onClick={handleExecuteZkClaim}
                   className="poodfun-btn-primary w-full h-11 rounded-xl text-[13px] font-bold inline-flex items-center justify-center gap-2 disabled:opacity-40"
                 >
-                  {busyKey !== null ? <Loader2 className="h-4 w-4 animate-spin" /> : <Shield className="h-4 w-4" />}
+                  {busyKey !== null ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : submitMode === 'autoRelayer' ? (
+                    <Zap className="h-4 w-4" />
+                  ) : (
+                    <Shield className="h-4 w-4" />
+                  )}
                   {busyKey !== null
-                    ? 'Generating Depth-16 Groth16 Proof…'
-                    : submitMode === 'exportRelayer'
-                      ? 'Generate & Export Zero-Secret Relayer Proof JSON'
-                      : 'Generate Groth16 Proof & Withdraw (0% Fee)'}
+                    ? submitMode === 'autoRelayer'
+                      ? 'Proving & Relaying Gaslessly…'
+                      : 'Generating Depth-16 Groth16 Proof…'
+                    : submitMode === 'autoRelayer'
+                      ? `1-Click Gasless ZK Claim (${(relayerStatus.feeBps / 100).toFixed(1)}% Fee · Zero Gas)`
+                      : submitMode === 'exportRelayer'
+                        ? 'Generate & Export Zero-Secret Relayer Proof JSON'
+                        : 'Generate Groth16 Proof & Withdraw (0% Fee)'}
                 </button>
               </>
             )}

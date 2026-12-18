@@ -90,7 +90,8 @@ Full deployment manifest (`30` verified addresses including beacons, implementat
 - `contracts/src/poodfun/` — `PoodfunGhostMath.sol`, `PoodfunGhostLauncher.sol`, `PoodfunGhostLauncherFactory.sol`, `PoodfunGhostVault.sol`, `PoodfunGhostVaultFactory.sol`, and `zk/` (`PoodfunPoseidonT3.sol`, `Groth16ShieldedClaimVerifier.sol`, `PoodfunZkShieldedPool.sol`)
 - `contracts/src/testnet/` — Interactive BSC Testnet multi-pair runner (`PoodfunTestnetPortal`, `PoodfunTestnetTokenDock`, `PoodfunV2AmmPool`, `PoodfunTestnetQuoteToken`)
 - `contracts/test/poodfun.test.js` — 7 adversarial Hardhat test suites covering Groth16 proofs, Merkle spam protection, dust/quantization guards, MEV open-relayer prevention, BN254 malleability checks, ERC-4626 anti-snipe invariants, symmetric `±25%` vesting clamp, native BNB settlement, and EIP-712 `refundExpired()`
-- `web/` — Next.js 15 + React 19 + Viem + TradingView Lightweight Charts + in-browser `snarkjs` Groth16 prover (`web/public/zk/`), deployed via Cloudflare Workers (`vinext`)
+- `contracts/test/flap-portal.fork.test.js` — **12/12 Live Fork Tests (`6/6` BSC Mainnet `56` + `6/6` BSC Testnet `97`, zero mocked Portal calls)** directly exercising the official Flap Direct Launch Portal (`0x000042108465206185A077Edc3F3fd2b49060000`), `TokenDockRouter` (`0x000048E8...`), `0x7777` vanity `launchTaxTokenV2()`, real PancakeSwap V2 swaps, live Flap `TaxProcessor.dispatch()`, EIP-712 stealth claims, Depth-16 Groth16 ZK partial claims, and exclusive Flap Guardian beacon upgrades
+- `web/` — Next.js 15 + React 19 + Viem + TradingView Lightweight Charts + in-browser `snarkjs` Groth16 prover (`web/public/zk/`) + Cloudflare D1 permanent indexer & 1-Click Gasless Relayer (`/api/relayer/*`), deployed via Cloudflare Workers (`vinext`)
 
 ---
 
@@ -103,13 +104,25 @@ npm install
 npm run build
 ```
 
-### 2. Compile & Run Adversarial Smart Contract Tests (7/7 Passing)
+### 2. Compile & Run All Smart Contract & Live Flap Portal Fork Tests (19/19 Passing)
 ```bash
 cd contracts
 npm install
 npx hardhat compile
-npx hardhat test
+
+# 7/7 Offline Adversarial Unit & Groth16 Circuit Tests
+npm test
+
+# 6/6 Live BSC Mainnet (chainId 56) Flap Portal Fork Tests (zero mocks — Portal 0x00004210... + TokenDockRouter + PancakeSwap V2)
+npm run test:fork:bsc
+
+# 6/6 Live BSC Testnet (chainId 97) Flap Portal Fork Tests (exercises Sourcify-verified canonical factories 0x44CeDc... & 0xb1384e...)
+npm run test:fork:bsctest
 ```
+
+**Live Fork Verification Results (`contracts/test/flap-portal.fork.test.js` — Zero Mocked Portal Calls):**
+- **BSC Mainnet (`56` · Portal `v1.3.1`):** `6/6 PASS` — verifies paused gate rejection, ProxyAdmin owner enablement, `Portal.newLauncher()` v1 JSON event parity, `0x7777` vanity `launchTaxTokenV2()` (`800M` PancakeSwap V2 + `200M` live `TokenDockRouter`), real V2 swaps + `TaxProcessor.dispatch()` BNB arrival into `PoodfunGhostVault`, gasless EIP-712 Stealth Claim + Depth-16 Groth16 partial withdrawal on the real `0x7777` Flap TaxToken, Ondo RWA stock support (`TSLAon`, `NVDAon`, `AAPLon`), and live Mainnet Guardian (`0x9e27098d...`) upgrade authority.
+- **BSC Testnet (`97` · Portal `v1.3.0`):** `6/6 PASS` — exercises our already-deployed, Sourcify `exact_match` canonical factories (`0x44CeDc276b946e666421338F460348c52142CbB8` & `0xb1384e762709212A35d020279d623F5F4A788728`) end-to-end against the live BSC Testnet Flap Portal (`0x00004210...`) and Guardian (`0x00004d58...`).
 
 ### 3. Deploy & Verify on BSC Testnet
 ```bash

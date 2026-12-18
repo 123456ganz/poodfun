@@ -55,6 +55,42 @@ function loadDeployerPrivateKey() {
   return [];
 }
 
+const FORK_CHAIN = (process.env.FORK_CHAIN || '').toLowerCase();
+const HARDHAT_NETWORK =
+  FORK_CHAIN === 'bsc'
+    ? {
+        chainId: 56,
+        forking: {
+          url: process.env.BSC_RPC_URL || 'https://bsc-rpc.publicnode.com',
+          enabled: true,
+        },
+        chains: {
+          56: {
+            hardforkHistory: {
+              cancun: 0,
+            },
+          },
+        },
+      }
+    : FORK_CHAIN === 'bsctest'
+      ? {
+          chainId: 97,
+          forking: {
+            url: process.env.BSC_TESTNET_RPC_URL || 'https://bsc-testnet-rpc.publicnode.com',
+            enabled: true,
+          },
+          chains: {
+            97: {
+              hardforkHistory: {
+                cancun: 0,
+              },
+            },
+          },
+        }
+      : {
+          chainId: 31337,
+        };
+
 /** @type import('hardhat/config').HardhatUserConfig */
 module.exports = {
   solidity: {
@@ -75,13 +111,14 @@ module.exports = {
     artifacts: './artifacts',
   },
   networks: {
-    hardhat: {
-      chainId: 31337,
-    },
+    hardhat: HARDHAT_NETWORK,
     bscTestnet: {
       url: process.env.BSC_TESTNET_RPC_URL || 'https://bsc-testnet-rpc.publicnode.com',
       chainId: 97,
       accounts: loadDeployerPrivateKey(),
     },
+  },
+  mocha: {
+    timeout: 180000,
   },
 };
